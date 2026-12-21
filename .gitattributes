@@ -1,0 +1,2 @@
+# Keep the framework patch byte-exact so git apply works after a checkout on any platform.
+patches/*.patch -text

@@ -1,0 +1,341 @@
+diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
+index 09f07129..d3736c06 100644
+--- a/runtime/include/mod_plugins.h
++++ b/runtime/include/mod_plugins.h
+@@ -1530,6 +1530,45 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
+  * clearing mouse motion and suspending output. Focus loss, host UI, disconnect,
+  * native right-stick takeover and Escape still release. Never auto-acquires. */
+ int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
++/* Optional persistent-capture companion: also acquire capture without a click
++ * whenever the policy becomes eligible with a focused window (gameplay start,
++ * resume, refocus). Escape still releases and nothing re-acquires until the
++ * next eligibility transition or a click. */
++int psx_mod_set_local_mouse_auto_capture(int enabled);
++
++/* PGXP: a function replacement that reimplements a title's own CPU perspective
++ * projection publishes the exact sub-pixel screen point (x, y) and depth z (GTE
++ * SZ units) on GPR reg, which must already hold the guest's packed SXY result.
++ * Render-only metadata; guest registers and RAM are untouched. Returns 0 when
++ * PGXP is inactive or the inputs are out of range. */
++int psx_mod_pgxp_publish_gpr_vertex(struct CPUState* cpu, uint32_t reg,
++                                    double x, double y, double z);
++/* The same for a point the title clamped to a screen limit: publishes the exact
++ * unclamped position, tagged so the GPU accepts it far from the guest integer.
++ * Requires [video] pgxp_preserve_projection; returns 0 otherwise. */
++int psx_mod_pgxp_publish_gpr_vertex_unclamped(struct CPUState* cpu, uint32_t reg,
++                                              double x, double y, double z);
++/* The precise vertex (screen x, y and depth z) a guest word in memory carries,
++ * only while its shadow still matches the live word. Returns 0 otherwise. */
++int psx_mod_pgxp_read_word_vertex(uint32_t addr, double* x, double* y, double* z);
++/* Attach a precise vertex to the guest word at addr as it is now (unclamped:
++ * position may sit far from the guest integer; needs preserve-projection). */
++int psx_mod_pgxp_publish_word_vertex(uint32_t addr, double x, double y, double z,
++                                     int unclamped);
++/* Homogeneous projection metadata (PGXPProjection: x/z, y/z = screen pixels,
++ * signed z keeps points at or behind the camera plane). Tracking is off unless
++ * a feature arms it; arming invalidates all shadows once. */
++void psx_mod_pgxp_set_projection_tracking(int enabled);
++int  psx_mod_pgxp_projection_tracking(void);
++/* Attach the homogeneous projection (X, Y, Z, near_z) of a CPU-projected point
++ * to GPR reg, which holds the guest's packed result. A precise vertex already
++ * published there is kept; otherwise the guest integers are used. Exact word
++ * copies carry it. Render-only metadata. */
++int psx_mod_pgxp_publish_gpr_projection(struct CPUState* cpu, uint32_t reg,
++                                        double X, double Y, double Z, double near_z);
++/* The homogeneous projection a guest word in memory carries, only while its
++ * shadow still matches the live word. Returns 0 otherwise. */
++int psx_mod_pgxp_read_word_projection(uint32_t addr, double* X, double* Y, double* Z);
+ 
+ /*
+  * Register a C plugin before main() on the compilers supported by the runtime.
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index 44e37658..5093e0d8 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -8893,10 +8893,19 @@ static void gp1_dma_direction(uint32_t val) {
+     dma_direction = val & 3;
+ }
+ 
++/* Distinct display-start changes: a double-buffered title flips once per
++ * finished frame, so this rate is the title's real frame rate (the VBlank rate
++ * is fixed at 50/60). Read by the FPS readout. */
++static uint64_t s_display_flips = 0;
++uint64_t gpu_display_flip_count(void) { return s_display_flips; }
++
+ static void gp1_display_area_start(uint32_t val) {
+     /* GP1(05h): Start of display area in VRAM
+      * bits 0-9: X (in halfwords, 0-1023)
+      * bits 10-18: Y (0-511) */
++    if ((val & 0x3FF) != display_area_x ||
++        ((val >> 10) & PSX_GPU_VRAM_Y_MASK) != display_area_y)
++        s_display_flips++;
+ #if PSX_RECORD_GUEST_LATENCY
+     const uint32_t new_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
+     if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
+diff --git a/runtime/src/local_mouse_policy.cpp b/runtime/src/local_mouse_policy.cpp
+index 69ca34f4..1fd45bdc 100644
+--- a/runtime/src/local_mouse_policy.cpp
++++ b/runtime/src/local_mouse_policy.cpp
+@@ -24,6 +24,7 @@ void LocalMousePolicy::clear() {
+     clock_ = event_clock_ = release_clock_ = 0;
+     conflict_noticed_ = capture_failure_noticed_ = false;
+     persistent_ = transitions_ = suspended_ = false;
++    auto_ = auto_prev_allowed_ = false;
+ }
+ bool LocalMousePolicy::persistent_capture(bool enabled) {
+     if (!installed()) return false;
+@@ -37,6 +38,30 @@ bool LocalMousePolicy::capture_across_transitions(bool enabled) {
+     transitions_ = enabled;
+     return true;
+ }
++bool LocalMousePolicy::auto_capture(bool enabled) {
++    if (!installed()) return false;
++    auto_ = enabled;
++    auto_prev_allowed_ = false;
++    return true;
++}
++void LocalMousePolicy::acquire(uint64_t now) {
++    if (!backend_.capture(backend_.context, true)) {
++        (void)backend_.capture(backend_.context, false);
++        reset();
++        if (!capture_failure_noticed_) {
++            backend_.notice(backend_.context, "Mouse capture failed; native controls remain active");
++            capture_failure_noticed_ = true;
++        }
++        return;
++    }
++    captured_ = true;
++    suspended_ = false;
++    hold_blocked_ = hold_down_;
++    // Only motion after the acquisition counts.
++    release_clock_ = now;
++    event_valid_ = false;
++    dispatch(PSX_MOD_MOUSE_ACQUIRED, now);
++}
+ void LocalMousePolicy::dispatch(uint32_t type, uint64_t t, double dx, double dy) {
+     if (!installed()) return;
+     const PSXModMouseEvent event{sizeof(PSXModMouseEvent), type, t, dx, dy};
+@@ -88,6 +113,10 @@ void LocalMousePolicy::update(uint64_t now, LocalMouseHost host) {
+             suspended_ = false;
+         }
+     } else if (stalled || !allowed()) reset();
++    // Opt-in auto capture on each not-eligible -> eligible edge.
++    const bool ok = auto_ && persistent_ && allowed();
++    if (ok && !auto_prev_allowed_ && !captured_) acquire(now);
++    auto_prev_allowed_ = ok;
+     if (host.hold_conflict && !conflict_noticed_) {
+         backend_.notice(backend_.context, "Mouse hold disabled: control is bound to P1");
+         conflict_noticed_ = true;
+diff --git a/runtime/src/local_mouse_policy.h b/runtime/src/local_mouse_policy.h
+index 60e7a36c..8cc7d8a2 100644
+--- a/runtime/src/local_mouse_policy.h
++++ b/runtime/src/local_mouse_policy.h
+@@ -23,6 +23,7 @@ public:
+     bool install(const PSXModMousePolicy* policy);
+     bool persistent_capture(bool enabled);
+     bool capture_across_transitions(bool enabled);
++    bool auto_capture(bool enabled);
+     void clear();
+     void reset();
+     void update(uint64_t now, LocalMouseHost host);
+@@ -52,5 +53,7 @@ private:
+     bool conflict_noticed_ = false, capture_failure_noticed_ = false;
+     bool persistent_ = false;
+     bool transitions_ = false, suspended_ = false;
++    bool auto_ = false, auto_prev_allowed_ = false;
++    void acquire(uint64_t now);
+ };
+ } // namespace psx
+diff --git a/runtime/src/local_mouse_sdl.cpp b/runtime/src/local_mouse_sdl.cpp
+index efbde12c..6b48e87d 100644
+--- a/runtime/src/local_mouse_sdl.cpp
++++ b/runtime/src/local_mouse_sdl.cpp
+@@ -97,6 +97,9 @@ extern "C" int psx_mod_set_local_mouse_policy(const PSXModMousePolicy* policy) {
+ extern "C" int psx_mod_set_local_mouse_persistent_capture(int enabled) {
+     return (enabled == 0 || enabled == 1) && state().persistent_capture(enabled != 0);
+ }
++extern "C" int psx_mod_set_local_mouse_auto_capture(int enabled) {
++    return (enabled == 0 || enabled == 1) && state().auto_capture(enabled != 0);
++}
+ extern "C" int psx_mod_set_local_mouse_capture_across_transitions(int enabled) {
+     return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
+ }
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index eaf7625c..4ab5b471 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
+ }
+ static Uint64   s_fps_last_time = 0;
+ static uint64_t s_fps_last_frame = 0;
++static uint64_t s_fps_last_flips = 0;
++extern "C" uint64_t gpu_display_flip_count(void);
+ static std::string s_fps_base_title;
+ static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
+ static FramePacer s_frame_pacer = { 0 };
+@@ -11311,6 +11313,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+         if (!s_fps_last_time) {
+             s_fps_last_time = now;
+             s_fps_last_frame = s_frame_count;
++            s_fps_last_flips = gpu_display_flip_count();
+             if (sdl_window && s_fps_base_title.empty()) {
+                 const char *title = SDL_GetWindowTitle(sdl_window);
+                 if (title) s_fps_base_title = title;
+@@ -11319,6 +11322,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+             const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
+             const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
+             const double speed = fps / guest_video_standard_hz();
++            /* The title's own frame rate: display-buffer flips per second. */
++            const uint64_t flips_now = gpu_display_flip_count();
++            const double flip_fps = (double)(flips_now - s_fps_last_flips) / seconds;
++            s_fps_last_flips = flips_now;
+             double display_fps = 0.0;
+             if (g_frame_interpolation && g_gl_active) {
+                 display_fps = g_frame_interpolation_fps > 0
+@@ -11332,8 +11339,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+                              "%s  [Game %.0f fps %.2fx | Display %.0f fps]",
+                              s_fps_base_title.c_str(), fps, speed, display_fps);
+                 } else {
+-                    snprintf(title, sizeof(title), "%s  [Game %.0f fps %.2fx]",
+-                             s_fps_base_title.c_str(), fps, speed);
++                    snprintf(title, sizeof(title), "%s  [Frames %.0f fps | Game %.0f Hz %.2fx]",
++                             s_fps_base_title.c_str(), flip_fps, fps, speed);
+                 }
+                 {
+                     PsxPresentCadence cadence{};
+@@ -11352,6 +11359,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+                     snprintf(osd, sizeof(osd),
+                              "Game %.0f FPS  %.2fx | Display %.0f FPS",
+                              fps, speed, display_fps);
++                } else if (flip_fps >= 1.0) {
++                    snprintf(osd, sizeof(osd), "%.0f FPS  (%.0f Hz  %.2fx)",
++                             flip_fps, fps, speed);
+                 } else {
+                     snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
+                              fps, speed);
+diff --git a/runtime/src/pgxp.cpp b/runtime/src/pgxp.cpp
+index ded7324b..c190836b 100644
+--- a/runtime/src/pgxp.cpp
++++ b/runtime/src/pgxp.cpp
+@@ -1362,6 +1362,121 @@ extern "C" void pgxp_native_exact_gpr(CPUState *cpu, uint32_t gpr_mask) {
+     ++s_hook_stats.native_clobbers;
+ }
+ 
++/* A trusted title replacement of a CPU perspective projection (a guest routine
++ * that divides camera-space x/y by z itself instead of using RTPS) publishes the
++ * exact sub-pixel point and its depth, in GTE SZ units, on the GPR holding the
++ * packed SXY it returns. The integer halves are the guest's own rounding, so the
++ * value is marked derived. Ordinary stores then carry it into packets. */
++extern "C" int psx_mod_pgxp_publish_gpr_vertex(CPUState *cpu, uint32_t reg,
++                                               double x, double y, double z) {
++    if (!cpu || !g_pgxp_active || reg == 0u || reg >= 32u) return 0;
++    if (!(z >= 1.0) || !(std::fabs(x) < 4096.0) || !(std::fabs(y) < 4096.0)) return 0;
++    flush_plain_writes();
++    psx_pgxp_plain_mask &= ~(UINT32_C(1) << reg);
++    PGXPValue *pv = &s_gpr[reg];
++    pv_reset(pv, cpu->gpr[reg]);
++    pv->x16 = (int32_t)std::floor(x * 65536.0);
++    pv->y16 = (int32_t)std::floor(y * 65536.0);
++    pv->z = (uint16_t)(z > 65535.0 ? 65535.0 : z + 0.5);
++    pv->flags = (uint16_t)(PGXP_F_VXY | PGXP_F_VZ | PGXP_F_DX | PGXP_F_DY);
++    sc_kill(&s_gpr_s[reg]);
++    return 1;
++}
++
++/* As above, for a point the title's own projection clamped to a screen limit:
++ * the exact (unclamped) position is far from the guest integer, so it is
++ * tagged PGXP_F_UNCLAMPED (honoured only with preserve-projection on) and
++ * carries its full depth for the GPU's unclamped-depth query. Render-only. */
++extern "C" int psx_mod_pgxp_publish_gpr_vertex_unclamped(CPUState *cpu, uint32_t reg,
++                                                         double x, double y, double z) {
++    if (!s_preserve_projection) return 0;
++    if (!psx_mod_pgxp_publish_gpr_vertex(cpu, reg, x, y, z)) return 0;
++    PGXPValue *pv = &s_gpr[reg];
++    pv->flags = (uint16_t)(PGXP_F_VXY | PGXP_F_VZ | PGXP_F_UNCLAMPED);
++    pv->projection.z = (float)z;
++    return 1;
++}
++
++/* Read the precise vertex a guest word in memory carries: sub-pixel screen
++ * position and depth, only while the shadow still describes the live word.
++ * Lets a function replacement or instruction plugin rebuild a vertex the
++ * title derives from other vertices (screen-space clipping). Read-only. */
++extern "C" uint32_t psx_mod_read_word(uint32_t address);
++extern "C" int psx_mod_pgxp_read_word_vertex(uint32_t addr, double *x, double *y, double *z) {
++    if (!g_pgxp_active || !x || !y || !z || (addr & 3u)) return 0;
++    flush_plain_writes();
++    const PGXPValue *pv = pgxp_ptr(addr);
++    const uint16_t need = (uint16_t)(PGXP_F_VXY | PGXP_F_VZ);
++    if (!pv || pv->gen != s_gen || (pv->flags & need) != need) return 0;
++    if (pv->value != psx_mod_read_word(addr)) return 0;
++    const double depth = ((pv->flags & PGXP_F_UNCLAMPED) && pv->projection.z > 0.0f)
++                       ? (double)pv->projection.z : (double)pv->z;
++    if (!(depth >= 1.0)) return 0;
++    *x = (double)pv->x16 / 65536.0;
++    *y = (double)pv->y16 / 65536.0;
++    *z = depth;
++    return 1;
++}
++
++/* Attach a precise vertex to a guest word in memory (a finished GPU packet
++ * vertex the title assembled through partial copies that carry no shadow).
++ * The shadow describes the word as it is now; any later write replaces it.
++ * unclamped tags a position far from the guest integer (preserve-projection
++ * only). Render-only metadata. */
++extern "C" int psx_mod_pgxp_publish_word_vertex(uint32_t addr, double x, double y,
++                                                double z, int unclamped) {
++    if (!g_pgxp_active || (addr & 3u)) return 0;
++    if (unclamped && !s_preserve_projection) return 0;
++    if (!(z >= 1.0) || !(std::fabs(x) < 4096.0) || !(std::fabs(y) < 4096.0)) return 0;
++    flush_plain_writes();
++    PGXPValue *pv = pgxp_ptr_w(addr);
++    if (!pv) return 0;
++    pv_reset(pv, psx_mod_read_word(addr));
++    pv->x16 = (int32_t)std::floor(x * 65536.0);
++    pv->y16 = (int32_t)std::floor(y * 65536.0);
++    pv->z = (uint16_t)(z > 65535.0 ? 65535.0 : z + 0.5);
++    pv->flags = (uint16_t)(PGXP_F_VXY | PGXP_F_VZ |
++                           (unclamped ? PGXP_F_UNCLAMPED : (PGXP_F_DX | PGXP_F_DY)));
++    if (unclamped) pv->projection.z = (float)z;
++    return 1;
++}
++
++extern "C" void psx_mod_pgxp_set_projection_tracking(int enabled) {
++    pgxp_set_projection_tracking(enabled);
++}
++extern "C" int psx_mod_pgxp_projection_tracking(void) { return s_projection_tracking; }
++
++extern "C" int psx_mod_pgxp_publish_gpr_projection(CPUState *cpu, uint32_t reg,
++        double X, double Y, double Z, double near_z) {
++    if (!cpu || !g_pgxp_active || !s_projection_tracking || reg == 0u || reg >= 32u) return 0;
++    if (!std::isfinite(X) || !std::isfinite(Y) || !std::isfinite(Z) || !(near_z > 0.0)) return 0;
++    flush_plain_writes();
++    PGXPValue *pv = &s_gpr[reg];
++    if (pv->gen != s_gen || pv->value != cpu->gpr[reg] ||
++        (pv->flags & PGXP_F_VXY) != PGXP_F_VXY) {
++        psx_pgxp_plain_mask &= ~(UINT32_C(1) << reg);
++        pv_reset(pv, cpu->gpr[reg]);
++        pv->x16 = (int32_t)(int16_t)(cpu->gpr[reg] & 0xFFFFu) * 65536;
++        pv->y16 = (int32_t)(int16_t)(cpu->gpr[reg] >> 16) * 65536;
++        pv->flags = (uint16_t)PGXP_F_VXY;
++        sc_kill(&s_gpr_s[reg]);
++    }
++    /* An unclamped vertex reads its depth from projection.z: Z is that depth. */
++    pv->projection = {(float)X, (float)Y, (float)Z, (float)near_z};
++    pv->flags |= PGXP_F_PROJECTION;
++    return 1;
++}
++
++extern "C" int psx_mod_pgxp_read_word_projection(uint32_t addr, double *X, double *Y, double *Z) {
++    if (!g_pgxp_active || !X || !Y || !Z || (addr & 3u)) return 0;
++    flush_plain_writes();
++    PGXPProjection p;
++    if (!pgxp_load_projection(addr, psx_mod_read_word(addr), &p)) return 0;
++    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return 0;
++    *X = p.x; *Y = p.y; *Z = p.z;
++    return 1;
++}
++
+ extern "C" int pgxp_native_import_control(uint32_t reg, const PGXPNativeWord *word) {
+     if (reg >= 32u || !native_word_valid(word)) return 0;
+     if (!g_pgxp_active) return 1;

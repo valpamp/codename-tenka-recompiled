@@ -1,0 +1,236 @@
+format_version = 13
+id = "scus-94409.controls"
+version = "1.0.0"
+name = "Tenka Enhancements"
+author = "local"
+description = "Mouselook and quality-of-life features for Codename Tenka."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94409"
+
+[[feature]]
+id = "mouselook"
+name = "Mouselook"
+description = "Click in the game window to capture the mouse; Escape releases it. Moving the mouse turns and looks up/down. Player 1 is presented as a DualShock, which the game is taught to accept."
+group = "Controls"
+default_enabled = true
+
+[[option]]
+feature = "mouselook"
+id = "sensitivity"
+label = "Mouse sensitivity"
+description = "1.00 = one full turn per 8192 mouse counts (about 26 cm at 800 DPI)."
+type = "integer"
+min = 10
+max = 1000
+step = 5
+default = 100
+slider = true
+display_divisor = 100
+
+[[option]]
+feature = "mouselook"
+id = "vertical_ratio"
+label = "Vertical / horizontal ratio"
+type = "integer"
+min = 10
+max = 300
+step = 5
+default = 100
+slider = true
+display_divisor = 100
+
+[[option]]
+feature = "mouselook"
+id = "invert_y"
+label = "Invert vertical look"
+type = "boolean"
+default = "false"
+
+[[plugin]]
+feature = "mouselook"
+id = "tenka.mouselook"
+
+[[plugin]]
+feature = "mouselook"
+id = "tenka.mouselook.view"
+
+[[plugin]]
+feature = "mouselook"
+id = "tenka.dualshock.p1"
+
+[[plugin]]
+feature = "mouselook"
+id = "tenka.dualshock.p2"
+
+[[feature]]
+id = "strafe-keys"
+name = "WASD strafing"
+description = "L3 and R3 become Strafe Left / Strafe Right (the game's Strafe modifier plus Left/Right), so keyboard A/D can strafe while the mouse turns. Bind A/D to L3/R3 on the Controls page. Requires the DEFAULT controller configuration in the game's options."
+group = "Controls"
+default_enabled = true
+
+[[plugin]]
+feature = "strafe-keys"
+id = "tenka.strafekeys"
+
+[[feature]]
+id = "strafe-speed"
+name = "Even strafe speed"
+description = "The original game strafes with a burst at double speed for the first third of a second, so short sidesteps are much faster than walking. This makes strafing accelerate and move exactly like walking forward (and running/crouching when those are active)."
+group = "Controls"
+default_enabled = true
+
+[[plugin]]
+feature = "strafe-speed"
+id = "tenka.strafespeed"
+
+[[feature]]
+id = "normalize-diagonal"
+name = "Normalize diagonal speed"
+description = "Off by default, like classic shooters: moving forward and strafing at the same time is about 1.4x faster. Turn this on to make diagonal movement exactly as fast as moving straight."
+group = "Controls"
+default_enabled = false
+
+[[plugin]]
+feature = "normalize-diagonal"
+id = "tenka.diagonal.begin"
+
+[[plugin]]
+feature = "normalize-diagonal"
+id = "tenka.diagonal.end"
+
+[[feature]]
+id = "skip-fmv"
+name = "Skip FMVs"
+description = "Skips movies automatically. 'Intro only' skips the Psygnosis logo and the opening movie until the main menu appears; story cutscenes still play."
+group = "Quality of Life"
+default_enabled = true
+
+[[option]]
+feature = "skip-fmv"
+id = "mode"
+label = "Movies to skip"
+type = "choice"
+default = "intro"
+
+[[option.choice]]
+value = "intro"
+label = "Intro only"
+
+[[option.choice]]
+value = "all"
+label = "All movies"
+
+[[plugin]]
+feature = "skip-fmv"
+id = "tenka.skipfmv"
+
+[[plugin]]
+feature = "skip-fmv"
+id = "tenka.skipfmv.watch"
+
+[[feature]]
+id = "no-aim-assist"
+name = "Disable aim assist"
+description = "Stops the game from pulling your view up or down onto a locked target. Made for the PlayStation pad; with a mouse it makes it hard to aim off a target. Target lock-on and the lock box still appear."
+group = "Controls"
+default_enabled = true
+
+[[plugin]]
+feature = "no-aim-assist"
+id = "tenka.noaimassist"
+
+[[feature]]
+id = "laser-sight"
+name = "Laser sight from the start"
+description = "Gives the gun its laser sight from the start of every level. Normally the sight comes as an upgrade once you collect enough green power cubes (the second cube in level 1). Only the laser is given: the later cube upgrades still need the cubes."
+group = "Quality of Life"
+default_enabled = true
+
+[[plugin]]
+feature = "laser-sight"
+id = "tenka.lasersight"
+
+[[feature]]
+id = "precise-geometry"
+name = "Precise near geometry"
+description = "With PGXP vertex correction on: walls and floors close to the camera are split by the game into smaller pieces whose corners it projects with integer math. This computes those corners exactly and gives them depth, removing the kinks, cracks and texture swimming on nearby surfaces."
+group = "Graphics"
+default_enabled = true
+
+[[plugin]]
+feature = "precise-geometry"
+id = "tenka.precisegeometry"
+
+[[plugin]]
+feature = "precise-geometry"
+id = "tenka.precisegeometry.clip"
+
+[[feature]]
+id = "widescreen"
+name = "Widescreen"
+description = "Renders a wider view (more of the world at the sides) instead of stretching the picture. Menus and movies stay 4:3. Work in progress: some objects at the screen edges may pop in late. Leave the game's own WIDESCREEN option (a letterbox) OFF."
+group = "Graphics"
+default_enabled = true
+
+[[option]]
+feature = "widescreen"
+id = "aspect"
+label = "Aspect ratio"
+type = "choice"
+default = "16:9"
+
+[[option.choice]]
+value = "16:9"
+label = "16:9"
+
+[[option.choice]]
+value = "21:9"
+label = "21:9"
+
+[[option.choice]]
+value = "fit"
+label = "Fit to window"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox0"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox1"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox2"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox3"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox4"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox5"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox6"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.bbox7"
+
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.objbox"

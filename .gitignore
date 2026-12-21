@@ -1,0 +1,10 @@
+build/
+disc/
+saves/
+*.mcr
+# Personal data and backups
+saves-backup/
+*.bak
+*.bak[0-9]*
+*.bak-*
+*.mcd

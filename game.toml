@@ -1,0 +1,112 @@
+# Autofilled by tools/new_project_layout/probe_disc.py from your legal dump.
+# Review before shipping. Runtime quirks / overlay seeds still need hand work.
+
+[game]
+name = "Codename - Tenka (USA) (Rev 1)"
+id = "SCUS-94409"
+players = 2
+exe = "disc/SCUS_944.09"
+disc = "disc/Codename - Tenka (USA) (Rev 1).cue"
+load_address = "0x80010000"
+entry_pc = "0x800106AC"
+text_size = "0x00027000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+out_dir = "disc"
+bin_name = "Codename - Tenka (USA) (Rev 1) (Track 01).bin"
+cue_name = "Codename - Tenka (USA) (Rev 1).cue"
+boot_exe = "SCUS_944.09"
+known_sizes = [124063296]
+known_md5 = [
+  "9cbc9c1cdf4206ec06ec7a6ce6d2ff71",
+]
+known_sha1 = [
+  "37948eee654902c5b6792c6ccc5f98de4b337333",
+]
+known_crc32 = [
+  "c53e9924",
+]
+
+[recompiler]
+seeds = "seeds/ghidra_funcs.txt"
+out_dir = "build/generated/game"
+strict = true
+# Pad-ID compares hooked by the mouselook mod (src/tenka_mouselook.c).
+mod_instruction_sites = ["0x800138D8", "0x80013960", "0x800A01D8", "0x800A0188", "0x800A09C8",
+  # widescreen: bounding-box left-edge tests
+  "0x8007B6DC", "0x8007B6EC", "0x8007B6FC", "0x8007B70C", "0x8007B71C", "0x8007B734", "0x8007B74C", "0x8007B764",
+  # widescreen: object box test left-edge (0x800C0004)
+  "0x800C1254", "0x800C125C", "0x800C1264", "0x800C126C", "0x800C1274", "0x800C127C", "0x800C1284", "0x800C128C",
+  # precise geometry: screen-space clip UV blend (0x80029A30), XY store (0x800298C0), AddPrim entry
+  "0x80029A30", "0x80029938", "0x8002265C",
+  # 60 fps: frame-end VSync entry, frame-time rounding (two copies)
+  "0x80034A88", "0x800864D0", "0x8008690C",
+  # 60 fps: VSync wait loop entry and its timeout path
+  "0x80034BD0", "0x80034C18",
+  # 60 fps: weapon state-machine dispatch and exit (0x800B1E10)
+  "0x800B1F8C", "0x800B2DD4",
+  # 60 fps: player gravity, eye-height easing, run stamina block
+  "0x800A0EB0", "0x800A0EA4", "0x800A0D78", "0x800A0C5C", "0x800A0D3C", "0x800A06F4",
+  # no aim assist: vertical pull add in 0x8008F934
+  "0x8008FA00",
+  # laser sight from the start: weapon power >= 20 test in 0x800113C4
+  "0x80011558"]
+# CPU perspective projection replaced by the precise-geometry feature.
+mod_function_entry_funcs = ["0x800C1518"]
+
+[runtime]
+window_title = "Codename: Tenka — Recompiled"
+memcard_dir = "saves"
+overlay_cache = true
+
+[video]
+renderer = "opengl"
+aspect_ratio = "4:3"
+pgxp_preserve_projection = true
+# Title graphics defaults (a player's own settings still win): the full
+# PGXP setup the precise-geometry work is built on. Depth buffer stays off: the
+# game gives the gun depth values in the range of nearby floors, which then
+# show through it. Precise culling (player-only) stays off: hand triangles vanish.
+geometry_correction = true
+perspective_texturing = true
+pgxp_cpu_mode = true
+pgxp_color_correction = true
+pgxp_depth_buffer = false
+
+[controller]
+default_mode = "digital"
+
+# Online mount gate: digests + track count + optional TOC fingerprint
+# (see docs/NETPLAY.md).
+[netplay]
+require_cue = true
+required_tracks = 15
+required_disc_fp = "dc70d41266f2e57931025ec055a5f1e1bf478a439ed41bc4443acc051d78b931"
+
+# Native-wide screen-edge culls (identity at 4:3; see src/tenka_mouselook.c,
+# feature "widescreen"). The TENKA.BIN polygon emitters reject a primitive when
+# every vertex X < 0 (bgez.../bltz chain) or every X > the screen width they
+# load from 0x80019E0A (256).
+[widescreen.cull]
+clip_edge_width = 256
+bgez_sites = [
+  "0x8007E154", "0x8007E164", "0x8007E174",   # quad emitter 0x8007DEEC
+  "0x8007E490", "0x8007E4A0",                 # tri emitter  0x8007E2B4
+  "0x8008B7EC", "0x8008B7FC",                 # tri  (0x8008B2EC)
+  "0x8008B8E0", "0x8008B8F0", "0x8008B900",   # quad (0x8008B2EC)
+  "0x8007D25C", "0x8007D278",                 # near-tri subdivider 0x8007D064
+  "0x8007D66C", "0x8007D684",                 # near-tri subdivider 0x8007D508
+  "0x800C16C8", "0x800C16D0", "0x800C16D8",   # near-clip classifier 0x800C1618
+]
+bltz_sites = ["0x8007E184", "0x8007E4B0", "0x8008B80C", "0x8008B910", "0x80084F64",
+  "0x8007D294", "0x8007D69C"]
+# Right-edge `slti x, 257` (subdividers) and `slti x, 256` (object box test).
+slti_sites = [
+  "0x8007D200", "0x8007D21C", "0x8007D238", "0x8007D608", "0x8007D628", "0x8007D648",
+  "0x800C12F4", "0x800C1300", "0x800C130C", "0x800C1318", "0x800C1324", "0x800C1330", "0x800C133C", "0x800C1348",
+]
+clip_edge_x_load_sites = ["0x8007E198", "0x8007E4C4", "0x8008B81C", "0x8008B920",
+                          "0x8007B780", "0x80084F70",
+                          "0x800C16EC"]   # 0x800C1618 loads its width (256) from 0x800595C6
