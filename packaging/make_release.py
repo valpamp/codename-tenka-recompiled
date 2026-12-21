@@ -13,7 +13,9 @@ Build first, from the repository root:
         --cmake-arg=-DPSXRECOMP_BIOS_STEMS=OpenBIOS --cmake-arg=-DPSX_RELEASE_CHANNEL=public
 then run, with the same Python:
     python -I packaging/make_release.py .
-Output: dist/Codename-Tenka-Recompiled-v<VERSION>-windows-x64.zip and .sha256
+Output: dist/Codename-Tenka-Recompiled-v<VERSION>-windows-x64.zip and .sha256.
+The zip is flat (program at the top, no wrapper folder) with recomplauncher.json
+beside the program, as RecompLauncher's developer guide asks.
 """
 import sys, os, shutil, subprocess, zipfile, hashlib, tomllib
 from pathlib import Path
@@ -58,6 +60,11 @@ for sub in ('fonts', 'img'):
     n = ui / 'assets/common' / sub / 'NOTICE.md'
     if n.is_file(): shutil.copy2(n, stage / 'assets' / sub / 'NOTICE.md')
 cp(root / 'README.md', 'README.md'); cp(root / 'LICENSE', 'LICENSE')
+# RecompLauncher setup file: at the top of the zip, next to the program.
+import json
+rl = json.loads((root / 'packaging/recomplauncher.json').read_text(encoding='utf-8'))
+assert all((stage / prog).is_file() for prog in rl['start']['program']), 'recomplauncher.json names a missing program'
+cp(root / 'packaging/recomplauncher.json', 'recomplauncher.json')
 shutil.copytree(root / 'docs/screenshots', stage / 'docs/screenshots')
 text = (root / 'packaging/release/START_HERE.txt').read_text(encoding='utf-8').replace('@VERSION@', version)
 (stage / 'START_HERE.txt').write_text(text.replace('\n', '\r\n'), encoding='utf-8', newline='')
@@ -80,7 +87,7 @@ zname = out / f'{name}-v{version}-windows-x64.zip'
 if zname.exists(): zname.unlink()
 with zipfile.ZipFile(zname, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for p in sorted(stage.rglob('*')):
-        if p.is_file(): z.write(p, (Path(name) / p.relative_to(stage)).as_posix())
+        if p.is_file(): z.write(p, p.relative_to(stage).as_posix())  # flat: program at the zip root
 h = hashlib.sha256(zname.read_bytes()).hexdigest()
 Path(str(zname) + '.sha256').write_text(f'{h}  {zname.name}\n')
 print('PACKAGED', zname, zname.stat().st_size // 1024, 'KB', h)

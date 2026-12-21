@@ -45,7 +45,10 @@ Version 0.1.0.
 
 1. Download `Codename-Tenka-Recompiled-v<version>-windows-x64.zip` from the
    [Releases page](https://github.com/valpamp/codename-tenka-recompiled/releases)
-   and unpack it anywhere. Your settings and saves are kept in that folder.
+   and unpack it into a folder of its own (Windows' *Extract All* does this).
+   Your settings and saves are kept in that folder. It can also be installed
+   through [RecompLauncher](https://recomplauncher.com), which sets up the disc
+   for you.
 2. Run `Codename_-_Tenka__USA___Rev_1_.exe`. The launcher opens.
 3. Choose your disc's `.cue` file when asked.
 4. Optionally pick a higher *Internal resolution* under **Settings →
