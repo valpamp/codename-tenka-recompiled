@@ -9,20 +9,21 @@ All addresses refer to the USA Rev 1 disc (SCUS-94409).
 
 ## Before a public release
 
-- [ ] **Test the official release packager**
-      (`psxrecomp/tools/package_title_release.py` with
-      `packaging/release.toml`). All builds so far used `title.py build`.
-  - Check that the packaged build keeps the PGXP hook flavour
-    (`title.toml` `pgxp = true`). `release.toml` still passes
-    `-DPSX_PGXP_VARIANT=OFF`, which nothing in the current build reads.
-  - Check that the profile-guided optimisation it enables works with the mod
-    hooks.
-  - The Linux icon in `release.toml` still points at the PSXRecomp logo.
+- [x] **Release packaging (OpenBIOS only).** The framework's
+      `package_title_release.py` always compiles the retail SCPH-1001 BIOS
+      into the executable (it needs a retail BIOS image to build), so this
+      project packages a normal release build with `packaging/make_release.py`
+      instead (see the README). Still open:
+  - Profile-guided optimisation, which the official packager adds, is not
+    used. It might help performance.
+  - An OpenBIOS-only option in the official packager, upstream, would make
+    the hand-made script unnecessary.
+  - The Linux icon in `release.toml` still points at the PSXRecomp logo
+    (only matters for a Linux package).
 - [ ] **Framework changes:** `patches/psxrecomp-local.patch` (mouse
       auto-capture, the PGXP mod API, the FPS readout) must be upstreamed to
       PSXRecomp or shipped with the source. The pinned framework commit is
       `e59d6f7a`.
-- [ ] Add screenshots to the README.
 
 ## Bugs and unverified behaviour
 
@@ -33,9 +34,6 @@ All addresses refer to the USA Rev 1 disc (SCUS-94409).
       already widened in `game.toml` `[widescreen.cull]` and in the notes).
 - [ ] **Lighting problems and frame drops** reported once after level 1,
       possibly caused by screen recording. Not investigated.
-- [ ] **Laser sight:** not yet checked from a brand-new game after a cold
-      boot. The code path suggests it works; it was verified with a cube
-      pickup.
 - [ ] **Aim assist:** one report that some fast-moving targets (laser
       generators in a later level) could not be hit with it disabled.
       Unconfirmed. If true, consider a weaker assist or a hotkey toggle

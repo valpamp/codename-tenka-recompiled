@@ -30,8 +30,9 @@ feature can be switched on or off in the launcher.
 | Even strafe speed | on | The original strafe runs at double speed for its first ~10 frames, which makes short sidesteps jerky. Strafing now accelerates and moves like walking forward, and like running or crouching when those are active. |
 | Normalize diagonal speed | off | Optional. Classic behaviour (forward plus strafe ≈ 1.4× speed) is the default. |
 | Disable aim assist | on | While a target is locked, the game pulls the view up or down onto it (`0x8008F934`: pitch += target - aim when within 24, every frame). The option zeroes that pull; lock-on and the lock box remain. Shots never bent sideways. |
-| Laser sight from the start | on | The laser sight is a weapon upgrade: each green power cube adds 2 to `0x80019DF8`, and the recompute at `0x800113C4` sets the laser flag `0x80019DF0` once that total reaches 20 (the second cube in level 1); `0x80096330` draws the beam and dot when the flag is set. The option makes only that comparison (`0x80011558`) see at least 20, so the later cube tiers (40/60/80) and the gun's green skin still come from the cubes. The recompute runs on a new game, on a restart and on every cube pickup, so a save state made before the option was added gets the laser at the next cube. |
 | Mouse auto-capture | — | The mouse is captured again automatically when gameplay resumes. This uses a local framework addition (see §4). |
+
+A "laser sight from the start" option was built and then removed: the gun gets its laser sight very early anyway, and aiming without it is not hard. How the laser works: each green power cube adds 2 to `0x80019DF8`; the recompute at `0x800113C4` (run on a new game, on a restart and on every cube pickup) sets the laser flag `0x80019DF0` once that total reaches 20 (the second cube in level 1), and `0x80096330` draws the beam and dot when the flag is set. The option made only the comparison at `0x80011558` (`slti v0, v0, 20`) see at least 20, so the later tiers (40/60/80) still came from the cubes.
 
 A crosshair option (green ticks drawn after the gameplay frame's DrawOTag at `0x800869F8`) was built and then removed: the laser sight already shows the aim point. Lesson from it: allocating mod GPU or guest memory changes the save-state memory layout, and every existing state then fails to load.
 
@@ -47,7 +48,7 @@ Default keyboard layout (release `keybinds.ini`):
 
 | Feature | Default | What it does |
 |---|---|---|
-| Skip FMVs | on (intro only) | Skips the publisher logo and the opening movie up to the main menu. Story cutscenes still play. |
+| Skip FMVs | off (intro only when on) | Skips the publisher logo and the opening movie up to the main menu. Story cutscenes still play. |
 | Widescreen (Hor+) | off in the package; on in our release settings | Renders more of the world at the sides instead of stretching. 16:9 and 21:9 are available. Menus and movies stay 4:3. Leave the game's own WIDESCREEN option off: it is a 160-line letterbox. |
 | High resolution | framework | Internal resolution scaling from the framework's OpenGL renderer. |
 

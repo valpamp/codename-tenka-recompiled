@@ -1,11 +1,13 @@
-Codename - Tenka (USA) (Rev 1) @VERSION@
+Codename: Tenka - Recompiled @VERSION@
 
-Launch Codename_-_Tenka__USA___Rev_1_ on Windows, or the AppImage on Linux, and choose your
-legally owned Codename - Tenka (USA) (Rev 1) disc when prompted. No game disc or retail BIOS
-image is included. OpenBIOS is bundled.
+1. Run Codename_-_Tenka__USA___Rev_1_.exe (Windows 10 or 11).
+2. When asked, choose your own disc image of Codename: Tenka (USA) (Rev 1):
+   the .cue file with its .bin tracks. No game data and no Sony BIOS are
+   included; the open-source OpenBIOS is bundled.
+3. Pick a resolution in the launcher and play. Widescreen, mouselook and the
+   other options are already set up and can be changed in the launcher.
 
-Use the launcher to configure controls and mods. Internal Resolution starts
-at 4x on a fresh profile; its 1x through 32x choices remain subject to your
-GPU's texture and memory limits. Existing saved choices remain yours.
+Read README.md for the controls, the options and the known issues.
 
-Keep your native memory cards and settings when updating the application.
+Your settings, memory cards and save states are stored next to the program.
+When updating, copy the saves folder over to the new version.

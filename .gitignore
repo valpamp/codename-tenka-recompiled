@@ -8,3 +8,6 @@ saves-backup/
 *.bak[0-9]*
 *.bak-*
 *.mcd
+# Release packager output
+dist/
+build-package/

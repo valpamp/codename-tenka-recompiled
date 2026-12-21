@@ -21,6 +21,13 @@ today.
 
 Version 0.1.0.
 
+| | |
+|---|---|
+| ![A blue-lit corridor in widescreen](docs/screenshots/01-corridor.png) | ![A storage room with a green canister](docs/screenshots/02-storage-room.png) |
+| ![Living quarters with red curtains and a wall screen](docs/screenshots/03-quarters.png) | ![A wood-panelled hallway](docs/screenshots/04-hallway.png) |
+
+*Widescreen 16:9, 4× internal resolution, precise geometry on.*
+
 ---
 
 ## What you need
@@ -36,7 +43,9 @@ Version 0.1.0.
 
 ## Getting started
 
-1. Unpack the download anywhere.
+1. Download `Codename-Tenka-Recompiled-v<version>-windows-x64.zip` from the
+   [Releases page](https://github.com/valpamp/codename-tenka-recompiled/releases)
+   and unpack it anywhere. Your settings and saves are kept in that folder.
 2. Run `Codename_-_Tenka__USA___Rev_1_.exe`. The launcher opens.
 3. Choose your disc's `.cue` file when asked.
 4. Optionally pick a higher *Internal resolution* under **Settings →
@@ -96,9 +105,8 @@ can be switched off.
 | WASD strafing | On | A and D strafe while the mouse turns. |
 | Even strafe speed | On | The original strafe starts with a sudden double-speed burst. Strafing now accelerates and moves like walking forward. |
 | Normalize diagonal speed | Off | Moving diagonally is faster than straight, as in the original. Turn this on to make it the same speed. |
-| Disable aim assist | On | The original pulls your aim up or down onto a locked target. With a mouse this makes it hard to aim, so it is off. Target lock-on and its box still appear. If a fast-moving target seems impossible to hit, try switching this option off. |
-| Laser sight from the start | On | Normally the gun's laser sight is an upgrade you get from the second green power cube. This gives it to you from the start. The other cube upgrades still need the cubes. |
-| Skip FMVs | On (intro only) | Skips the publisher logos and the opening movie. Story cutscenes still play. Can also skip all movies. |
+| Disable aim assist | On | The original pulls your aim up or down onto a locked target. That suits a PlayStation pad, but with a mouse it makes the game far too easy and keeps dragging your aim off the head, so headshots are hard to land. Target lock-on and its box still appear. If a fast-moving target seems impossible to hit, try switching this option off. |
+| Skip FMVs | Off | Skips the publisher logos and the opening movie (intro only), or every movie. |
 | Precise near geometry | On | Fixes kinks, cracks and swimming textures on walls and floors close to you, and the warping floor texture at the bottom of the screen. Works with the PGXP settings, which are on by default. |
 | Widescreen | On | Shows more of the world at the sides instead of stretching the picture. 16:9 (default), 21:9 or fit to window. Menus and movies stay 4:3. |
 
@@ -143,8 +151,14 @@ git clone --recursive <this repository>
 cd <repository folder>
 git -C psxrecomp apply ../patches/psxrecomp-local.patch
 python psxrecomp/tools/title.py build --project-root . --mode release \
-    --cmake-arg=-DPSXRECOMP_BIOS_STEMS=OpenBIOS
+    --cmake-arg=-DPSXRECOMP_BIOS_STEMS=OpenBIOS \
+    --cmake-arg=-DPSX_RELEASE_CHANNEL=public
+python -I packaging/make_release.py .
 ```
+
+The last command packages the build as a zip in `dist/`. It is used instead of
+the framework's `package_title_release.py`, which always compiles Sony's retail
+BIOS into the program; this project ships the open-source OpenBIOS only.
 
 Put your disc image (the `.cue` and its `.bin` tracks) in `disc/`; that folder
 is never committed.
@@ -155,12 +169,13 @@ much slower.
 Where things are:
 
 - `src/tenka_mouselook.c`: all the game-specific code (controls, aim assist,
-  laser sight, FMV skip, precise geometry, widescreen, and an unfinished 60 fps
+  FMV skip, precise geometry, widescreen, and an unfinished 60 fps
   mode that is not offered in the menu).
 - `mods/preloaded/packages/scus-94409.controls/`: the options shown in the
   launcher.
 - `game.toml` and `title.toml`: game and build configuration.
 - `patches/psxrecomp-local.patch`: changes to the framework itself.
+- `packaging/make_release.py`: builds the release zip.
 - `docs/PROJECT_NOTES.md`: how each feature works, with the game addresses
   involved and what was tried.
 - `TODO.md`: open work, for anyone who wants to help.

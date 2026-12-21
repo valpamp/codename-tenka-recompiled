@@ -934,20 +934,3 @@ PSX_MOD_CONSTRUCTOR(register_tenka_no_aim_assist) {
     (void)psx_mod_register_instruction_plugin("tenka.noaimassist", AIM_PULL_ADD,
                                               AIM_PULL_ADD_W, no_aim_assist);
 }
-
-/* Laser sight from the start. 0x800113C4 recomputes the weapon upgrades
- * from the cube power total at 0x80019DF8 (+2 per green cube); the laser
- * flag 0x80019DF0 is set when it reaches 20, which in level 1 is the second
- * cube. The laser beam and dot are drawn by 0x80096330 when the flag is set.
- * Only this one comparison sees at least 20: the power total itself and the
- * later tiers (40/60/80) are untouched. */
-#define LASER_POWER_TEST   0x80011558u
-#define LASER_POWER_TEST_W 0x28420014u   /* slti v0, v0, 20 */
-static void laser_sight(struct CPUState* cpu, uint32_t address) {
-    (void)address;
-    if ((int32_t)cpu->gpr[2] < 20) cpu->gpr[2] = 20u;
-}
-PSX_MOD_CONSTRUCTOR(register_tenka_laser_sight) {
-    (void)psx_mod_register_instruction_plugin("tenka.lasersight", LASER_POWER_TEST,
-                                              LASER_POWER_TEST_W, laser_sight);
-}

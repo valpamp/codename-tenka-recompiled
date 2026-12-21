@@ -107,7 +107,7 @@ id = "skip-fmv"
 name = "Skip FMVs"
 description = "Skips movies automatically. 'Intro only' skips the Psygnosis logo and the opening movie until the main menu appears; story cutscenes still play."
 group = "Quality of Life"
-default_enabled = true
+default_enabled = false
 
 [[option]]
 feature = "skip-fmv"
@@ -135,24 +135,13 @@ id = "tenka.skipfmv.watch"
 [[feature]]
 id = "no-aim-assist"
 name = "Disable aim assist"
-description = "Stops the game from pulling your view up or down onto a locked target. Made for the PlayStation pad; with a mouse it makes it hard to aim off a target. Target lock-on and the lock box still appear."
+description = "Stops the game from pulling your view up or down onto a locked target. The pull was made for the PlayStation pad; with a mouse it makes the game far too easy and keeps dragging your aim off the head, so headshots are hard to land. Target lock-on and the lock box still appear."
 group = "Controls"
 default_enabled = true
 
 [[plugin]]
 feature = "no-aim-assist"
 id = "tenka.noaimassist"
-
-[[feature]]
-id = "laser-sight"
-name = "Laser sight from the start"
-description = "Gives the gun its laser sight from the start of every level. Normally the sight comes as an upgrade once you collect enough green power cubes (the second cube in level 1). Only the laser is given: the later cube upgrades still need the cubes."
-group = "Quality of Life"
-default_enabled = true
-
-[[plugin]]
-feature = "laser-sight"
-id = "tenka.lasersight"
 
 [[feature]]
 id = "precise-geometry"

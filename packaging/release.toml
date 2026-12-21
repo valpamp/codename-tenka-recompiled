@@ -1,3 +1,6 @@
+# NOT USED for this project's releases: package_title_release.py always compiles the
+# retail SCPH-1001 BIOS into the executable. Releases are OpenBIOS-only and are made
+# with packaging/make_release.py (see README.md). Kept for reference.
 # Shared optimized release builder; run psxrecomp/tools/package_title_release.py --channel public.
 # Requires the title disc for generation and fresh private boot training.
 schema = 1

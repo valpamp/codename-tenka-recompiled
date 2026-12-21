@@ -1,0 +1,86 @@
+"""Package an OpenBIOS-only Windows release of Codename: Tenka - Recompiled.
+
+The framework's package_title_release.py always compiles the retail SCPH-1001
+BIOS into the executable; this project ships OpenBIOS only, so this script
+packages a normal release build instead. It follows the same staging steps
+(executable, launcher assets, OpenBIOS and its notice, game.toml, the build's
+own mod catalog with framework exclusions and the developer-channel filter,
+licences, README, START_HERE.txt) and refuses to package saves, settings,
+replays, disc or BIOS images, generated C or local paths.
+
+Build first, from the repository root:
+    python psxrecomp/tools/title.py build --project-root . --mode release \
+        --cmake-arg=-DPSXRECOMP_BIOS_STEMS=OpenBIOS --cmake-arg=-DPSX_RELEASE_CHANNEL=public
+then run, with the same Python:
+    python -I packaging/make_release.py .
+Output: dist/Codename-Tenka-Recompiled-v<VERSION>-windows-x64.zip and .sha256
+"""
+import sys, os, shutil, subprocess, zipfile, hashlib, tomllib
+from pathlib import Path
+root = Path(sys.argv[1]).resolve(); fw = root / 'psxrecomp'; ui = root / 'recomp-ui'
+build = root / 'build/release'
+version = (root / 'VERSION').read_text().strip()
+name = 'Codename-Tenka-Recompiled'
+out = root / 'dist'; stage = root / 'build/package-stage' / name
+if stage.parent.exists(): shutil.rmtree(stage.parent)
+stage.mkdir(parents=True); out.mkdir(exist_ok=True)
+def cp(src, rel):
+    d = stage / rel; d.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, d)
+exe = 'Codename_-_Tenka__USA___Rev_1_.exe'
+cp(build / exe, exe)
+cp(build / 'psx_game_version.txt', 'psx_game_version.txt')
+assert (build / 'psx_game_version.txt').read_text().strip() == version, 'build is older than VERSION'
+assert 'PSX_RELEASE_CHANNEL:STRING=public' in (build / 'CMakeCache.txt').read_text(), 'build/release was not configured with -DPSX_RELEASE_CHANNEL=public'
+assert 'PSXRECOMP_BIOS_STEMS:STRING=OpenBIOS\n' in (build / 'CMakeCache.txt').read_text(), 'build/release is not OpenBIOS-only'
+shutil.copytree(build / 'assets', stage / 'assets')
+cp(build / 'bios/openbios.bin', 'bios/openbios.bin'); cp(build / 'bios/OpenBIOS.LICENSE', 'bios/OpenBIOS.LICENSE')
+cp(root / 'game.toml', 'game.toml')
+py = sys.executable
+subprocess.run([py, fw / 'tools/release_stage.py', 'stage-mods', '--build-path', build,
+                '--stage', stage, '--runtime-target', 'psx-runtime'], check=True)
+for forbidden in ('psx.enhancement.cd-speed', 'psx.enhancement.fast-loading'):
+    shutil.rmtree(stage / 'mods/bundled' / forbidden, ignore_errors=True)
+subprocess.run([py, fw / 'tools/mod_channel_filter.py', stage / 'mods/bundled'], check=True)
+for p in list((stage / 'mods').iterdir()):
+    if p.name not in ('bundled', 'texture-packs'):
+        print('dropping non-catalog mods entry', p.name)
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+assert not [f for f in (stage / 'mods/texture-packs').rglob('*') if f.is_file()], 'texture pack files present'
+lic = stage / 'licenses'; lic.mkdir(exist_ok=True)
+for f in sorted((fw / 'runtime/licenses').iterdir()):
+    if f.is_file(): shutil.copy2(f, lic / f.name)
+shutil.copy2(fw / 'LICENSE', lic / 'psxrecomp-LICENSE')
+shutil.copy2(fw / 'PERMISSIONS.md', lic / 'psxrecomp-PERMISSIONS.md')
+if (fw / 'THIRD_PARTY_ATTRIBUTION.md').is_file():
+    shutil.copy2(fw / 'THIRD_PARTY_ATTRIBUTION.md', lic / 'psxrecomp-THIRD_PARTY_ATTRIBUTION.md')
+shutil.copy2(ui / 'LICENSE', lic / 'recomp-ui-LICENSE')
+for sub in ('fonts', 'img'):
+    n = ui / 'assets/common' / sub / 'NOTICE.md'
+    if n.is_file(): shutil.copy2(n, stage / 'assets' / sub / 'NOTICE.md')
+cp(root / 'README.md', 'README.md'); cp(root / 'LICENSE', 'LICENSE')
+shutil.copytree(root / 'docs/screenshots', stage / 'docs/screenshots')
+text = (root / 'packaging/release/START_HERE.txt').read_text(encoding='utf-8').replace('@VERSION@', version)
+(stage / 'START_HERE.txt').write_text(text.replace('\n', '\r\n'), encoding='utf-8', newline='')
+# Gates: nothing personal, no disc or retail BIOS, no generated C.
+bad = []
+for p in stage.rglob('*'):
+    r = p.relative_to(stage).as_posix(); low = r.lower()
+    if p.is_dir(): continue
+    if (low.endswith(('.bin', '.cue', '.iso', '.img', '.mcd', '.mcr', '.pst', '.psxrpl', '.thumb', '.c', '.bak', '.ini', '.log'))
+        and low != 'bios/openbios.bin') or 'state.toml' in low or 'settings.toml' in low \
+        or 'keybinds' in low or '/saves/' in '/' + low or '/replays/' in '/' + low:
+        bad.append(r)
+    if p.suffix.lower() in ('.txt', '.toml', '.md', '.json', '.ini', '.cfg'):
+        t = p.read_text(encoding='utf-8', errors='replace')
+        for needle in ('C:\\Users', 'C:/Users', 'C:\\Tenka', 'C:/Tenka', '/c/Tenka'):
+            if needle.lower() in t.lower(): bad.append(r + ' contains ' + needle)
+if bad: sys.exit('GATE FAILED:\n  ' + '\n  '.join(bad))
+assert (stage / 'bios/openbios.bin').stat().st_size == 524288, 'unexpected OpenBIOS size'
+zname = out / f'{name}-v{version}-windows-x64.zip'
+if zname.exists(): zname.unlink()
+with zipfile.ZipFile(zname, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for p in sorted(stage.rglob('*')):
+        if p.is_file(): z.write(p, (Path(name) / p.relative_to(stage)).as_posix())
+h = hashlib.sha256(zname.read_bytes()).hexdigest()
+Path(str(zname) + '.sha256').write_text(f'{h}  {zname.name}\n')
+print('PACKAGED', zname, zname.stat().st_size // 1024, 'KB', h)

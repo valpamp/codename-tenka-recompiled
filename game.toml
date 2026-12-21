@@ -50,9 +50,7 @@ mod_instruction_sites = ["0x800138D8", "0x80013960", "0x800A01D8", "0x800A0188",
   # 60 fps: player gravity, eye-height easing, run stamina block
   "0x800A0EB0", "0x800A0EA4", "0x800A0D78", "0x800A0C5C", "0x800A0D3C", "0x800A06F4",
   # no aim assist: vertical pull add in 0x8008F934
-  "0x8008FA00",
-  # laser sight from the start: weapon power >= 20 test in 0x800113C4
-  "0x80011558"]
+  "0x8008FA00"]
 # CPU perspective projection replaced by the precise-geometry feature.
 mod_function_entry_funcs = ["0x800C1518"]
 
