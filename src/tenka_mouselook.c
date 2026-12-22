@@ -22,6 +22,7 @@
  */
 #include "mod_plugins.h"
 #include "cpu_state.h"
+#include "psx_keybinds.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -933,4 +934,25 @@ static void no_aim_assist(struct CPUState* cpu, uint32_t address) {
 PSX_MOD_CONSTRUCTOR(register_tenka_no_aim_assist) {
     (void)psx_mod_register_instruction_plugin("tenka.noaimassist", AIM_PULL_ADD,
                                               AIM_PULL_ADD_W, no_aim_assist);
+}
+
+/* Default keyboard and mouse map for player 1 (documented in README.md, keep
+ * the two in sync). Used for a new keybinds.ini and by a reset. */
+void psx_title_keyboard_defaults(PsxPlayerBinds *k, PsxPlayerBinds *alt)
+{
+    const PsxPlayerBinds none = {0};
+    *k = none;
+    k->up       = SDL_SCANCODE_W;         alt->up     = SDL_SCANCODE_UP;
+    k->down     = SDL_SCANCODE_S;         alt->down   = SDL_SCANCODE_DOWN;
+    k->l3       = SDL_SCANCODE_A;         /* strafe left  */
+    k->r3       = SDL_SCANCODE_D;         /* strafe right */
+    k->cross    = PSXKB_MOUSE_SC(1);      alt->cross  = SDL_SCANCODE_E;     /* fire */
+    k->triangle = SDL_SCANCODE_SPACE;     /* jump */
+    k->circle   = SDL_SCANCODE_LCTRL;     alt->circle = SDL_SCANCODE_C;     /* crouch */
+    k->square   = SDL_SCANCODE_LSHIFT;    /* run */
+    k->r1       = PSXKB_MOUSE_SC(3);      alt->r1     = SDL_SCANCODE_Q;     /* HUD, item panel */
+    k->l1       = SDL_SCANCODE_PAGEUP;    /* look up   */
+    k->l2       = SDL_SCANCODE_PAGEDOWN;  /* look down */
+    k->start    = SDL_SCANCODE_RETURN;
+    k->select   = SDL_SCANCODE_TAB;
 }

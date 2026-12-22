@@ -11,9 +11,9 @@ game_id = "SCUS-94409"
 [[feature]]
 id = "recording"
 name = "Input Recording"
-description = "Records inputs and diagnostic information. Your saved choice is remembered."
+description = "Off by default. When on, every session writes your inputs, a copy of your memory cards and timing data to saves/diagnostics, for troubleshooting. It stays on your PC."
 group = "Diagnostics"
-default_enabled = true
+default_enabled = false
 
 [[feature]]
 id = "osd"

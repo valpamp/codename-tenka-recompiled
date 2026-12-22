@@ -2,6 +2,8 @@
 # Window and desktop icon: the emblem from the 1997 Windows release (tenka.exe), 32x32 upscaled.
 icon = "assets/tenka.ico"
 [build]
+# Default keyboard and mouse map: psx_title_keyboard_defaults() in the hook source.
+definitions = ["PSX_TITLE_KEYBOARD_DEFAULTS=1"]
 hook_sources = ["src/tenka_mouselook.c"]
 # Full PGXP dataflow (hook flavor): precise vertices for geometry correction.
 pgxp = true

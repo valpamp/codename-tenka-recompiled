@@ -69,6 +69,11 @@ shutil.copytree(root / 'docs/screenshots', stage / 'docs/screenshots')
 text = (root / 'packaging/release/START_HERE.txt').read_text(encoding='utf-8').replace('@VERSION@', version)
 (stage / 'START_HERE.txt').write_text(text.replace('\n', '\r\n'), encoding='utf-8', newline='')
 # Gates: nothing personal, no disc or retail BIOS, no generated C.
+# Personal strings to refuse live in a git-ignored file, one per line.
+private = root / 'packaging/private-strings.txt'
+needles = ['C:\\Users', 'C:/Users', 'C:\\Tenka', 'C:/Tenka', '/c/Tenka']
+if private.is_file(): needles += [s.strip() for s in private.read_text(encoding='utf-8').splitlines() if s.strip()]
+else: print('note: packaging/private-strings.txt not found, only local paths are checked')
 bad = []
 for p in stage.rglob('*'):
     r = p.relative_to(stage).as_posix(); low = r.lower()
@@ -79,7 +84,7 @@ for p in stage.rglob('*'):
         bad.append(r)
     if p.suffix.lower() in ('.txt', '.toml', '.md', '.json', '.ini', '.cfg'):
         t = p.read_text(encoding='utf-8', errors='replace')
-        for needle in ('C:\\Users', 'C:/Users', 'C:\\Tenka', 'C:/Tenka', '/c/Tenka'):
+        for needle in needles:
             if needle.lower() in t.lower(): bad.append(r + ' contains ' + needle)
 if bad: sys.exit('GATE FAILED:\n  ' + '\n  '.join(bad))
 assert (stage / 'bios/openbios.bin').stat().st_size == 524288, 'unexpected OpenBIOS size'

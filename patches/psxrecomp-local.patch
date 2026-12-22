@@ -1,3 +1,19 @@
+diff --git a/mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml b/mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml
+index 92d35e57..3f4cc50d 100644
+--- a/mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml
++++ b/mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml
+@@ -13,9 +13,9 @@ game_id = "*"
+ [[feature]]
+ id = "playable-replays"
+ name = "Playable Replays (Single Player)"
+-description = "Enabled by default. Saves a playable .psxrpl file in saves/replays when you quit normally. Applies on the next launch. Recording stops with a message if Player 2 becomes active or the controller configuration changes; normal controls and native saves are unaffected. Netplay and special peripherals are not supported. Input Recording, when available, separately collects support-session diagnostics."
++description = "Off by default. When on, saves a playable .psxrpl file in saves/replays when you quit normally. Applies on the next launch. Recording stops with a message if Player 2 becomes active or the controller configuration changes; normal controls and native saves are unaffected. Netplay and special peripherals are not supported. Input Recording, when available, separately collects support-session diagnostics."
+ group = "Diagnostics"
+-default_enabled = true
++default_enabled = false
+ 
+ [[plugin]]
+ feature = "playable-replays"
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
 index 09f07129..d3736c06 100644
 --- a/runtime/include/mod_plugins.h
@@ -48,6 +64,55 @@ index 09f07129..d3736c06 100644
  
  /*
   * Register a C plugin before main() on the compilers supported by the runtime.
+diff --git a/runtime/include/psx_keybinds.h b/runtime/include/psx_keybinds.h
+index 2ad710f5..ed71167f 100644
+--- a/runtime/include/psx_keybinds.h
++++ b/runtime/include/psx_keybinds.h
+@@ -72,6 +72,14 @@ typedef struct {
+  * directory or ends in a path separator). Executable names need no extension. */
+ void psx_keybinds_init(const char *exe_path);
+ 
++/* Optional title defaults for player 1. A title that builds with
++ * PSX_TITLE_KEYBOARD_DEFAULTS defines this function; it receives the framework
++ * map with no alternates and changes what it needs. The result is what a new
++ * keybinds.ini holds and what a reset restores. An existing file whose player 1
++ * is still exactly the framework map was never customised, so psx_keybinds_init
++ * moves it to the title map; any other file is left alone. */
++void psx_title_keyboard_defaults(PsxPlayerBinds *primary, PsxPlayerBinds *alternate);
++
+ /* Read-only view of the current bindings. */
+ const PsxKeyBinds *psx_keybinds_get(void);
+ /* Trusted title mod's temporary sampling profile. Does not edit or save the
+diff --git a/runtime/psx_playtest_diagnostics_defaults.cmake b/runtime/psx_playtest_diagnostics_defaults.cmake
+index 2a61c111..63561186 100644
+--- a/runtime/psx_playtest_diagnostics_defaults.cmake
++++ b/runtime/psx_playtest_diagnostics_defaults.cmake
+@@ -1,5 +1,6 @@
+-# Defaults for the staged diagnostics catalog only. Recording starts enabled
+-# in every release channel; an explicitly saved Mods choice still wins.
++# Defaults for the staged diagnostics catalog only. Recording follows the
++# title manifest's explicit default_enabled, and starts enabled when the
++# manifest does not say; an explicitly saved Mods choice still wins.
+ # The optional display is off by default so original game menus stay intact.
+ # This script never edits mods/state.toml or any player settings.
+ cmake_minimum_required(VERSION 3.20)
+@@ -57,6 +58,9 @@ function(_psx_diag_block blk out_blk seen_var)
+         set(_value "${CMAKE_MATCH_1}")
+     endif()
+     set(_wanted true)
++    if(_def_match)
++        set(_wanted "${_value}")
++    endif()
+     if(_id STREQUAL "osd")
+         set(_wanted false)
+     endif()
+@@ -133,5 +137,5 @@ foreach(_manifest IN LISTS _manifests)
+         string(REPLACE "@" "@_psx_at@" _out "${_out}")
+         file(CONFIGURE OUTPUT "${_manifest}" CONTENT "${_out}" @ONLY NEWLINE_STYLE ${_newline})
+     endif()
+-    message(STATUS "[${PSX_LABEL}] ${PSX_DIAGNOSTICS_ID}: ${_mode}, recording default on; optional display off")
++    message(STATUS "[${PSX_LABEL}] ${PSX_DIAGNOSTICS_ID}: ${_mode}, recording default from the title manifest; optional display off")
+ endforeach()
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
 index 44e37658..5093e0d8 100644
 --- a/runtime/src/gpu.c
@@ -161,7 +226,7 @@ index efbde12c..6b48e87d 100644
      return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
  }
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index eaf7625c..4ab5b471 100644
+index eaf7625c..2e1eec18 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
@@ -213,6 +278,18 @@ index eaf7625c..4ab5b471 100644
                  } else {
                      snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
                               fps, speed);
+@@ -22195,6 +22205,11 @@ int main(int argc, char** argv) {
+             std::string assets_dir_str = exe_dir_from_argv(argv[0]).string();
+             /* Same keybinds.ini / config.ini the runtime reads — never cwd. */
+             ae_rui_set_sidecar_paths(argv[0]);
++#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
++            /* The launcher would create a missing keybinds.ini with the
++             * framework map: put the title's defaults there first. */
++            psx_keybinds_init(argv[0]);
++#endif
+             /* A CLI --disc must seed the launcher's initial disc. Without this,
+              * the override suppresses the remembered settings/disc.cfg pick (the
+              * has_disc_path gate above) while contributing nothing itself, so the
 diff --git a/runtime/src/pgxp.cpp b/runtime/src/pgxp.cpp
 index ded7324b..c190836b 100644
 --- a/runtime/src/pgxp.cpp
@@ -339,3 +416,57 @@ index ded7324b..c190836b 100644
  extern "C" int pgxp_native_import_control(uint32_t reg, const PGXPNativeWord *word) {
      if (reg >= 32u || !native_word_valid(word)) return 0;
      if (!g_pgxp_active) return 1;
+diff --git a/runtime/src/psx_keybinds.c b/runtime/src/psx_keybinds.c
+index 6995cdb1..05220d8d 100644
+--- a/runtime/src/psx_keybinds.c
++++ b/runtime/src/psx_keybinds.c
+@@ -373,11 +373,37 @@ static void load_ini(const char *path) {
+ 
+ /* ── Public API ───────────────────────────────────────────────────────────── */
+ 
++#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
++static void apply_title_defaults(void) {
++    s_binds.player[0] = s_default_binds.player[0];
++    memset(&s_alt_binds.player[0], 0, sizeof(PsxPlayerBinds));
++    psx_title_keyboard_defaults(&s_binds.player[0], &s_alt_binds.player[0]);
++}
++static int player1_is_framework_map(void) {
++    static const PsxPlayerBinds none; /* all SDL_SCANCODE_UNKNOWN */
++    return memcmp(&s_binds.player[0], &s_default_binds.player[0], sizeof(none)) == 0 &&
++           memcmp(&s_alt_binds.player[0], &none, sizeof(none)) == 0;
++}
++#endif
++
+ void psx_keybinds_init(const char *exe_path) {
+     derive_ini_path(exe_path);
+     FILE *test = fopen(s_ini_path, "r");
+-    if (test) { fclose(test); load_ini(s_ini_path); }
+-    else       write_ini(s_ini_path);
++    if (test) {
++        fclose(test);
++        load_ini(s_ini_path);
++#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
++        if (player1_is_framework_map()) {
++            apply_title_defaults();
++            write_ini(s_ini_path);
++        }
++#endif
++        return;
++    }
++#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
++    apply_title_defaults();
++#endif
++    write_ini(s_ini_path);
+ }
+ 
+ const PsxKeyBinds *psx_keybinds_get(void) { return &s_binds; }
+@@ -540,6 +566,9 @@ void psx_keybinds_reset_player(int player) {
+     if (player < 1 || player > PSXKB_MAX_PLAYERS) return;
+     *player_binds(player) = s_default_binds.player[0];
+     memset(player_alt_binds(player), 0, sizeof(PsxPlayerBinds)); /* alts: unbound */
++#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
++    if (player == 1) apply_title_defaults();
++#endif
+ }
+ 
+ void psx_keybinds_save(void) {

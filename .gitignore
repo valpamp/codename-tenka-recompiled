@@ -10,4 +10,6 @@ saves-backup/
 *.mcd
 # Release packager output
 dist/
+# Strings the packaging check refuses (names, e-mail); one per line, never commit
+packaging/private-strings.txt
 build-package/

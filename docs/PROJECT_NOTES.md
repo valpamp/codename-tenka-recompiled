@@ -41,7 +41,7 @@ A CPU overclock option (the 60 fps gate with the 30 fps cap kept) was also built
 Default keyboard layout (release `keybinds.ini`):
 - W/S or arrow keys: forward and back. A/D: strafe.
 - Space: jump. Left Ctrl or C: crouch. Left Shift: run.
-- Left mouse or E: fire / use. Middle mouse or Q: HUD and inventory.
+- Left mouse or E: fire / use. Right mouse or Q: HUD and inventory.
 - PageUp/PageDown: look up/down (keyboard). Enter: pause. Tab: select.
 
 ### Presentation

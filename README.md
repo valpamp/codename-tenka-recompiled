@@ -19,7 +19,7 @@ from more work (see [Known issues](#known-issues) and [TODO.md](TODO.md)). But
 even with its limitations, it is probably the best way to play Codename: Tenka
 today.
 
-Version 0.1.0.
+Version 0.1.1.
 
 | | |
 |---|---|
@@ -79,18 +79,21 @@ Keyboard and mouse (change them on the launcher's Controls page):
 | Jump | Space |
 | Crouch / slide | Left Ctrl or C |
 | Run | Left Shift |
-| HUD; hold for the weapon and item panel | Middle mouse button or Q |
+| HUD; hold for the weapon and item panel | Right mouse button or Q |
 | Look up / down with the keyboard | Page Up / Page Down |
 | Pause | Enter |
 | Select | Tab |
 | Release the mouse | Escape (click the window to capture it again) |
+
+If you played 0.1.0 without changing its keys, this version switches you to
+the keys above; keys you changed yourself are kept.
 
 Turning is done with the mouse. To turn with the keyboard too, bind Left and
 Right on the Controls page.
 
 **Using items.** There is no separate "use" key. When you need to use an item,
 for example inserting a cube into a console, the game plays an alarm-like
-beep. Hold **Q** (or the middle mouse button) to open the weapon and item
+beep. Hold **Q** (or the right mouse button) to open the weapon and item
 panel, choose the item, and use it with the fire button.
 
 **Gamepads** work with the original PlayStation layout (d-pad to move and
@@ -120,6 +123,12 @@ can be switched off.
 - **F** shows a frame-rate counter.
 - The game's own memory-card saves work as on the PlayStation and are kept
   between versions.
+- Nothing about your sessions is recorded unless you ask for it. **Mods →
+  Diagnostics** has two optional recorders, both off by default: *Input
+  Recording* (inputs, memory-card copies and timing data in
+  `saves/diagnostics`, useful for bug reports) and *Playable Replays*
+  (`saves/replays`). Version 0.1.0 had both on; you can delete those two
+  folders.
 - **Save states may not carry over to a new version** of this project: a new
   version can refuse to load them. Use the game's own saves for anything you
   want to keep.
