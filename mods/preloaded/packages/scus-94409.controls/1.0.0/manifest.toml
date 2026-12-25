@@ -103,6 +103,50 @@ feature = "normalize-diagonal"
 id = "tenka.diagonal.end"
 
 [[feature]]
+id = "attack-sound"
+name = "Reliable enemy attack sound"
+description = "The spiked enemies of the original game often attack without a sound when the game runs at a steady frame rate. This makes the sound play on every attack within reach."
+group = "Quality of Life"
+default_enabled = true
+
+[[plugin]]
+feature = "attack-sound"
+id = "tenka.attacksound"
+
+[[feature]]
+id = "level-select"
+name = "Level select in the main menu"
+description = "Adds LEVEL SELECT to the main menu. Choose a level with left and right and start it with X. You begin with the equipment of a new game."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "level-select"
+id = "tenka.levelselect"
+
+[[feature]]
+id = "pause-cheats"
+name = "Cheats in the pause menu"
+description = "Shows two entries the developers left hidden in the pause menu: LEVEL WARP and ALL WEAPONS."
+group = "Cheats"
+default_enabled = false
+
+[[plugin]]
+feature = "pause-cheats"
+id = "tenka.pausecheats"
+
+[[feature]]
+id = "fast-loading-screens"
+name = "Fast loading screens"
+description = "While the game shows its spinning disc, it runs as fast as your PC allows, so loading takes a fraction of the time. The game itself notices nothing. Movies, music and gameplay keep their normal speed."
+group = "Quality of Life"
+default_enabled = true
+
+[[plugin]]
+feature = "fast-loading-screens"
+id = "tenka.loading"
+
+[[feature]]
 id = "skip-fmv"
 name = "Skip FMVs"
 description = "Skips movies automatically. 'Intro only' skips the Psygnosis logo and the opening movie until the main menu appears; story cutscenes still play."
@@ -144,6 +188,71 @@ feature = "no-aim-assist"
 id = "tenka.noaimassist"
 
 [[feature]]
+id = "cpu-boost"
+name = "Steady 30 fps (CPU boost)"
+description = "The PlayStation drops to 20 fps in rooms with several enemies. This runs the emulated processor faster during gameplay, so the game holds its normal 30 fps. Game speed, sound and movies are unchanged. Needs a fairly fast PC: if the sound breaks up or everything slows down, lower the speed or turn this off."
+group = "Performance"
+default_enabled = false
+
+[[option]]
+feature = "cpu-boost"
+id = "speed"
+label = "Processor speed (percent)"
+type = "integer"
+min = 110
+max = 200
+step = 5
+default = 150
+slider = true
+
+[[plugin]]
+feature = "cpu-boost"
+id = "tenka.boost"
+
+[[plugin]]
+feature = "cpu-boost"
+id = "tenka.boost.watch"
+
+[[plugin]]
+feature = "cpu-boost"
+id = "tenka.boost.vsync"
+
+[[feature]]
+id = "framerate-60"
+name = "60 fps (experimental)"
+description = "Runs gameplay at 60 fps instead of the original 30. Game speed, sound and movies stay the same; enemies still move in 30 fps steps. It makes the emulated processor four times faster during gameplay, so 'Steady 30 fps' is not needed as well. Needs a fast PC: if the sound breaks up or everything slows down, turn this off."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.vsync"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.logic"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.dt"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.boost"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.boost.watch"
+
+[[plugin]]
+feature = "framerate-60"
+id = "tenka.fps60.boost.vsync"
+
+[[feature]]
 id = "precise-geometry"
 name = "Precise near geometry"
 description = "With PGXP vertex correction on: walls and floors close to the camera are split by the game into smaller pieces whose corners it projects with integer math. This computes those corners exactly and gives them depth, removing the kinks, cracks and texture swimming on nearby surfaces."
@@ -157,6 +266,17 @@ id = "tenka.precisegeometry"
 [[plugin]]
 feature = "precise-geometry"
 id = "tenka.precisegeometry.clip"
+
+[[feature]]
+id = "no-missing-walls"
+name = "Fix missing walls and floors"
+description = "The game can only cut up a limited number of wall and floor pieces per frame and leaves out the rest, which shows as black areas, often through an open door. With this on, it draws those pieces whole instead."
+group = "Graphics"
+default_enabled = true
+
+[[plugin]]
+feature = "no-missing-walls"
+id = "tenka.walls"
 
 [[feature]]
 id = "widescreen"

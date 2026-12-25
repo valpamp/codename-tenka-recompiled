@@ -1,25 +1,19 @@
 # Codename: Tenka — Recompiled
 
-A small personal project to bring **Codename: Tenka** (Psygnosis, 1997;
-*Lifeforce Tenka* in Europe), the PlayStation first-person shooter, up to date
-with modern FPS standards: mouselook with full keyboard and mouse controls, no
-aim assist, widescreen, high resolutions, and steady 3D graphics without the
-wobbling, warping polygons of the original hardware.
+**Codename: Tenka** (Psygnosis, 1997; *Lifeforce Tenka* in Europe), the
+PlayStation first-person shooter, as a native Windows game that plays like a
+modern FPS: mouselook, 60 fps, widescreen, high resolutions, almost no loading,
+and solid 3D without the wobbling polygons of the original hardware.
 
-It is a native PC version built with
-[PSXRecomp](https://github.com/RetroPortingToolKit/psxrecomp), which
-translates the game's original PlayStation code into a native program. The
-game itself is unchanged: same levels, enemies and story.
+It is a small personal project built with
+[PSXRecomp](https://github.com/RetroPortingToolKit/psxrecomp), which translates
+the game's original PlayStation code into a native program. Levels, enemies and
+story are the original ones.
 
 **No game data is included.** You need your own copy of the game (see below).
 
-**An honest note:** this port is not perfect. There are stutters, busy rooms
-still drop to 20 fps as they did on the PlayStation, and the game would benefit
-from more work (see [Known issues](#known-issues) and [TODO.md](TODO.md)). But
-even with its limitations, it is probably the best way to play Codename: Tenka
-today.
-
-Version 0.1.1.
+> **Version 0.2.0, in preparation.** Features marked **new** are not in the
+> current download, 0.1.1.
 
 | | |
 |---|---|
@@ -27,6 +21,49 @@ Version 0.1.1.
 | ![Living quarters with red curtains and a wall screen](docs/screenshots/03-quarters.png) | ![A wood-panelled hallway](docs/screenshots/04-hallway.png) |
 
 *Widescreen 16:9, 4× internal resolution, precise geometry on.*
+
+## What's better than on the PlayStation
+
+| | PlayStation | This version |
+|---|---|---|
+| Aiming | D-pad, with aim assist | Mouse, no aim assist |
+| Frame rate | 30 fps, 20 in busy rooms | Steady 30 (**new**), or 60 as an option (**new**) |
+| Loading a level | 7–8 seconds | Under 1 second (**new**) |
+| Picture | 4:3, low resolution | 16:9 or 21:9, up to your screen's resolution |
+| 3D graphics | Wobbling polygons, warping textures | Steady polygons, straight textures |
+| Rooms seen from a distance or through doors | Walls, floors or whole rooms can be black | Drawn in full (**new**) |
+| Choosing a level | Not offered in the main menu | Level select in the main menu (**new**) |
+
+*Frame rate and loading were measured on the development PC, the frame rate in a
+room full of enemies at the end of the first level.*
+
+**Missing walls and floors, fixed (new).** The original game can only draw a
+limited number of wall and floor pieces at a time and skips the rest, which
+leaves black holes, often behind an open door. It also relies on a hand-made
+list of the rooms visible from each room, and some lists miss a room, which
+leaves a black hole at the end of a long corridor. Both are fixed, and so are
+some wall textures that bend and shift as you move.
+
+| Original | Fixed |
+|---|---|
+| ![A doorway with a black floor and ceiling behind it](docs/screenshots/05-doorway-original.png) | ![The same doorway with the whole room visible](docs/screenshots/06-doorway-fixed.png) |
+
+**Level select and the developers' own cheats (new).** Start any of the 28
+levels from the main menu. The pause menu can also show two entries the
+developers left hidden in the game: *Level Warp* and *All Weapons*.
+
+| | |
+|---|---|
+| ![The main menu with a level name to choose](docs/screenshots/07-level-select.png) | ![The pause menu with Level Warp and All Weapons](docs/screenshots/08-pause-menu.png) |
+
+**Two unreleased levels (new, experimental).** *Airduct A* and *Temple* were
+cut before release: the PlayStation disc still has their textures, but their
+map files are empty. The 1997 PC version still has the maps. If you own that
+version, you can walk through both levels here: see
+[The unreleased levels](#the-unreleased-levels).
+
+This port is not perfect: see [Known issues](#known-issues) and
+[TODO.md](TODO.md).
 
 ---
 
@@ -74,7 +111,7 @@ Keyboard and mouse (change them on the launcher's Controls page):
 |---|---|
 | Look and turn | Mouse |
 | Move forward / back | W / S (or Up / Down) |
-| Strafe left / right | A / D |
+| Strafe left / right, and change a setting in menus | A / D (or Left / Right: **new**) |
 | Fire, and confirm in menus | Left mouse button or E |
 | Jump | Space |
 | Crouch / slide | Left Ctrl or C |
@@ -83,13 +120,19 @@ Keyboard and mouse (change them on the launcher's Controls page):
 | Look up / down with the keyboard | Page Up / Page Down |
 | Pause | Enter |
 | Select | Tab |
-| Release the mouse | Escape (click the window to capture it again) |
+| Go back in menus, close the pause menu (**new**) | Escape |
+| Release the mouse while playing | Escape (click the window to capture it again) |
 
 If you played 0.1.0 without changing its keys, this version switches you to
-the keys above; keys you changed yourself are kept.
+the keys above. The same goes for the new menu keys if you played 0.1.1. Keys
+you changed yourself are kept.
 
-Turning is done with the mouse. To turn with the keyboard too, bind Left and
-Right on the Controls page.
+Turning is done with the mouse. To turn with the keyboard too, bind the
+PlayStation's Left and Right buttons to keys of your choice on the Controls page.
+
+**Shield and health.** The blue bar is your shield, the orange one your health.
+Damage uses up the shield first. Shield pickups refill it; nothing is known to
+refill your health during a level.
 
 **Using items.** There is no separate "use" key. When you need to use an item,
 for example inserting a cube into a console, the game plays an alarm-like
@@ -100,10 +143,12 @@ panel, choose the item, and use it with the fire button.
 turn). There is no analogue-stick aiming yet, and gamepad play has not been
 tested.
 
-## Enhancements
+## All options
 
 All of these are in the launcher under **Mods → Tenka Enhancements**, and each
 can be switched off.
+
+### Controls
 
 | Option | Default | What it does |
 |---|---|---|
@@ -111,10 +156,56 @@ can be switched off.
 | WASD strafing | On | A and D strafe while the mouse turns. |
 | Even strafe speed | On | The original strafe starts with a sudden double-speed burst. Strafing now accelerates and moves like walking forward. |
 | Normalize diagonal speed | Off | Moving diagonally is faster than straight, as in the original. Turn this on to make it the same speed. |
-| Disable aim assist | On | The original pulls your aim up or down onto a locked target. That suits a PlayStation pad, but with a mouse it makes the game far too easy and keeps dragging your aim off the head, so headshots are hard to land. Target lock-on and its box still appear. If a fast-moving target seems impossible to hit, try switching this option off. |
-| Skip FMVs | Off | Skips the publisher logos and the opening movie (intro only), or every movie. |
-| Precise near geometry | On | Fixes kinks, cracks and swimming textures on walls and floors close to you, and the warping floor texture at the bottom of the screen. Works with the PGXP settings, which are on by default. |
+| Disable aim assist | On | The original pulls your aim up or down onto a locked target. With a mouse, that makes the game far too easy and drags your aim off the head. Target lock-on and its box still appear. If a fast-moving target seems impossible to hit, try switching this option off. |
+
+### Performance
+
+| Option | Default | What it does |
+|---|---|---|
+| 60 fps (**new**, experimental) | Off | Gameplay at 60 fps with the original game speed. Enemies still move in 30 fps steps. Needs a fast PC: if the sound breaks up or everything slows down, turn it off. |
+| Steady 30 fps (CPU boost) (**new**) | Off | Extra processor speed for the emulated PlayStation, in case rooms with several enemies still drop below 30 fps. Not needed together with 60 fps. |
+
+### Graphics
+
+| Option | Default | What it does |
+|---|---|---|
 | Widescreen | On | Shows more of the world at the sides instead of stretching the picture. 16:9 (default), 21:9 or fit to window. Menus and movies stay 4:3. |
+| Precise near geometry | On | Fixes kinks, cracks and swimming textures on walls and floors close to you. Works with the PGXP settings, which are on by default. |
+| Fix missing walls and floors (**new**) | On | Draws walls, floors and distant rooms that the original leaves black, and straightens wall textures that bend as you move. |
+
+### Quality of life
+
+| Option | Default | What it does |
+|---|---|---|
+| Fast loading screens (**new**) | On | Loads as fast as your PC allows. Movies, music and gameplay keep their normal speed. |
+| Reliable enemy attack sound (**new**) | On | In the original, the spiked enemies often attack without a sound. Now you hear them. |
+| Skip FMVs | Off | Skips the publisher logos and the opening movie (intro only), or every movie. |
+
+### Cheats
+
+| Option | Default | What it does |
+|---|---|---|
+| Level select in the main menu (**new**) | Off | Choose a level with left and right, then confirm. You start with the equipment of a new game, so later levels are hard without *All Weapons*. |
+| Cheats in the pause menu (**new**) | Off | Shows the hidden *Level Warp* and *All Weapons* entries. A warp restores full health and shield; you keep your weapons. |
+
+In the game's menus, the mouse wheel moves the selection and a direction held
+down repeats. On *Level select* in the main menu, the wheel changes the level.
+
+### The unreleased levels
+
+The maps are not included in this project: you need your own copy of the 1997
+PC version (*Lifeforce Tenka* / *Codename: Tenka*).
+
+1. Create a folder called `cutlevels` next to the game's `.exe`.
+2. Copy `AIRA.BIN` and `TEMPLE.BIN` into it, from the `data` folder of the PC
+   version.
+3. Turn on *Level select in the main menu*. *AIRDUCT A* and *TEMPLE* come after
+   *COLD STORAGE B*, and also in the pause menu's *Level Warp* if *Cheats in the
+pause menu* is on.
+
+They are places to explore, not finished levels: there are no enemies, pickups
+or working exits, and some ceilings are missing. To leave, use *Quit Game* in
+the pause menu.
 
 ## Save states and saves
 
@@ -135,15 +226,12 @@ can be switched off.
 
 ## Known issues
 
-- **Stutters:** the game occasionally stutters during play.
-- **The game drops to 20 fps in busy rooms**, and when many enemies are on
-  screen. The original PlayStation did the same; this version runs the game's
-  code at the original speed. Speeding up the emulated CPU was tried but made
-  things worse on typical PCs (see the project notes).
+- **60 fps is experimental:** some lifts, cutscenes and later weapons have not
+  been checked, and turning with the keyboard or a gamepad is about 20 % slower
+  than at 30 fps (the mouse is not affected).
+- **Stutters:** the game may still stutter occasionally.
 - **Widescreen:** some objects at the edges of the screen may appear late. The
   HUD stays in its original 4:3 position.
-- Possible texture glitches while the game highlights an object (door, pickup,
-  enemy), reported once but not reproduced.
 - An ammo pickup at your feet can flicker against your hand.
 - Only Windows has been tested.
 
@@ -181,8 +269,7 @@ much slower.
 Where things are:
 
 - `src/tenka_mouselook.c`: all the game-specific code (controls, aim assist,
-  FMV skip, precise geometry, widescreen, and an unfinished 60 fps
-  mode that is not offered in the menu).
+  FMV skip, geometry fixes, widescreen, 60 fps, fast loading, level select).
 - `mods/preloaded/packages/scus-94409.controls/`: the options shown in the
   launcher.
 - `game.toml` and `title.toml`: game and build configuration.

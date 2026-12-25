@@ -24,7 +24,11 @@
 #include "cpu_state.h"
 #include "psx_keybinds.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+/* windows.h clashes with names used here; this is all that is needed of it. */
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
 
 #define PLAYER_PTR      0x800565F4u
 #define OBJ_YAW         0x26u
@@ -46,6 +50,7 @@
 static double g_sens_x = BASE_SCALE, g_sens_y = BASE_SCALE;
 static int g_invert_y = 0;
 static double g_acc_x, g_acc_y;     /* pending mouse counts */
+static double g_wheel;              /* pending wheel steps, up positive (menus) */
 static double g_frac_yaw, g_frac_pitch;
 
 static int tenka_in_gameplay(void) {
@@ -73,6 +78,8 @@ static void ml_event(const PSXModMouseEvent* e) {
         g_acc_y += e->dy;
     } else if (e->type == PSX_MOD_MOUSE_RESET) {
         clear_motion();
+    } else if (e->type == PSX_MOD_MOUSE_WHEEL) {
+        g_wheel += e->dy;
     }
 }
 static void ml_sample(uint64_t now_ns, PSXModMouseOutput* out) {
@@ -162,18 +169,84 @@ static void ml_activate(void) {
 #define PAD_RIGHT 0x0020u
 #define PAD_LEFT  0x0080u
 #define PAD_R2    0x0200u
+#define PAD_START    0x0008u
+#define PAD_TRIANGLE 0x1000u
+#define PAD_UP       0x0010u
+#define PAD_DOWN     0x0040u
+
+/* ---- Menu scrolling ----
+ * Menus take one step per press. A wheel step becomes a short Up or Down press
+ * (Left or Right on LEVEL SELECT in the main menu, see menu_kind), and a
+ * direction held down repeats. Timed in VBlanks: the pad can be read several
+ * times in one, and some menus run at 30 Hz. Buttons are active-low. */
+#define SCROLL_DELAY  20       /* before a held direction repeats */
+#define SCROLL_HALF   3        /* length of a press, and of the gap after it */
+static uint32_t g_vblanks;
+static void count_vblank(void) { g_vblanks++; }
+static int menu_kind(void);    /* 0 no menu, 1 up / down, 2 left / right */
+
+static int menu_scroll(uint32_t* b) {
+    static int busy, dir;
+    static uint32_t last, since;              /* since: of the press, or the hold */
+    const int kind = menu_kind();
+    const uint32_t back = kind == 2 ? PAD_LEFT : PAD_UP, on = kind == 2 ? PAD_RIGHT : PAD_DOWN;
+    const uint32_t down = ~*b & (back | on);
+    uint32_t held;
+    if (!kind) { g_wheel = 0.0; busy = 0; last = 0; return 0; }
+    if (busy && g_vblanks - since >= 2u * SCROLL_HALF) busy = 0;
+    if (!busy && fabs(g_wheel) >= 1.0 && !down) {
+        if (g_wheel > 5.0) g_wheel = 5.0;     /* a fast spin must not run on */
+        if (g_wheel < -5.0) g_wheel = -5.0;
+        dir = g_wheel > 0.0 ? 1 : -1;
+        g_wheel -= dir;
+        busy = 1;
+        since = g_vblanks;
+    }
+    if (busy) {
+        last = 0;
+        *b |= back | on;
+        if (g_vblanks - since < SCROLL_HALF) *b &= ~(dir > 0 ? back : on);
+        return 1;
+    }
+    if (down != last) { last = down; since = g_vblanks; }
+    held = g_vblanks - since;
+    if (!down || held < SCROLL_DELAY ||
+        (held - SCROLL_DELAY) % (2u * SCROLL_HALF) >= SCROLL_HALF) return 0;
+    *b |= back | on;
+    return 1;
+}
+
+/* The pause menu only closes with Start and ignores Triangle, the back button
+ * of every other menu. Deliver Triangle as Start there, and hold it back until
+ * it is released so that closing the menu does not also jump. */
+static int pause_back(uint32_t* b) {
+    static int held;
+    if (*b & PAD_TRIANGLE) { held = 0; return 0; }
+    if (psx_mod_read_word(LEVEL_UPDATE_FN) == LEVEL_UPDATE_W0 &&
+        psx_mod_read_half(PAUSE_FLAG) != 0) {
+        held = 1;
+        *b &= ~PAD_START;
+    }
+    if (!held) return 0;
+    *b |= PAD_TRIANGLE;
+    return 1;
+}
 
 static int strafe_transform(const PSXModPadFrame* frame, PSXModPadOutput* out) {
     uint32_t b = out->buttons;               /* active-low */
     const int l3 = !(b & PAD_L3), r3 = !(b & PAD_R3);
+    int changed = pause_back(&b);
     (void)frame;
-    if (!l3 && !r3) return 0;
-    b |= PAD_L3 | PAD_R3;
-    b &= ~PAD_R2;
-    if (l3) b &= ~PAD_LEFT;
-    if (r3) b &= ~PAD_RIGHT;
+    if (l3 || r3) {
+        b |= PAD_L3 | PAD_R3;
+        b &= ~PAD_R2;
+        if (l3) b &= ~PAD_LEFT;
+        if (r3) b &= ~PAD_RIGHT;
+        changed = 1;
+    }
+    changed |= menu_scroll(&b);
     out->buttons = b;
-    return 1;
+    return changed;
 }
 /* Strafe speed. The game's strafe code (TENKA.BIN, in the in-level update)
  * picks a sideways push s2 = 300 for the first 10 game frames of a strafe,
@@ -216,6 +289,7 @@ static void strafe_activate(void) {
 }
 PSX_MOD_CONSTRUCTOR(register_tenka_strafe) {
     (void)psx_mod_register_activation_plugin("tenka.strafekeys", strafe_activate);
+    (void)psx_mod_register_vblank_plugin("tenka.strafekeys", count_vblank);
     (void)psx_mod_register_instruction_plugin("tenka.strafespeed", STRAFE_SITE,
                                               STRAFE_SITE_W, strafe_speed);
 }
@@ -270,6 +344,29 @@ PSX_MOD_CONSTRUCTOR(register_tenka_diagonal) {
                                               MOVE_END_W, diag_end);
 }
 
+/* ---- Loading screens ----
+ * 0x800111FC(1) puts up the spinning disc by installing 0x80010CD8 as the
+ * VSync callback, 0x800111FC(0) removes it. All loads run under it: overlays,
+ * front end, levels. The callback's slot in libetc's table tells whether it is
+ * up. Meanwhile the emulation runs as fast as the PC allows; the game's own
+ * view of time and of the CD drive does not change. */
+#define VSYNC_CALLBACK   0x80036828u
+#define LOADING_DRAW     0x80010CD8u
+#define LOADING_DRAW_W   0x27BDFF70u   /* addiu sp, sp, -0x90 */
+
+static void loading_vblank(void) {
+    const int on = psx_mod_read_word(VSYNC_CALLBACK) == LOADING_DRAW &&
+                   psx_mod_read_word(LOADING_DRAW) == LOADING_DRAW_W;
+    static int was;
+    if (on) psx_mod_counter_add("loading.vblanks", 1);
+    if (on && !was) psx_mod_counter_add("loading.screens", 1);
+    was = on;
+    psx_mod_set_loading_window(on);
+}
+PSX_MOD_CONSTRUCTOR(register_tenka_loading) {
+    (void)psx_mod_register_vblank_plugin("tenka.loading", loading_vblank);
+}
+
 /* ---- FMV skipping ----
  * Every overlay (LEGAL, ANIM = movie player, FRONT = front end, TENKA) loads
  * at 0x80036888. "Intro" mode turns on the runtime's FMV auto-skip (which
@@ -279,6 +376,472 @@ PSX_MOD_CONSTRUCTOR(register_tenka_diagonal) {
 #define OVERLAY_BASE    0x80036888u
 #define FRONT_W0        0x80038230u
 #define FRONT_W1        0x80038188u
+
+/* ---- Level select in the main menu ----
+ * The main menu (FRONT overlay, 0x8003941C, screen 3) shows three of its five
+ * sliding bars: 2 START NEW GAME, 3 LOAD GAME, 4 OPTIONS. This adds bar 1 as
+ * LEVEL SELECT between LOAD GAME and OPTIONS. The bars, the font, the sounds and
+ * the way into a new game are the game's own; only the level number that a new
+ * game sets to 0 is replaced. The cursor word has a fourth value, 3, for the new
+ * entry; the game highlights and starts nothing for it.
+ * All state is in guest RAM above the heap limit, so save states keep it. */
+#define MENU_FRAME_FN    0x8003A7B4u   /* every main menu frame, after its input */
+#define MENU_FRAME_W     0x27BDFF98u   /* addiu sp, sp, -0x68 */
+#define MENU_LEAVE_FN    0x80038DC8u   /* front end shutdown, after new-game defaults */
+#define MENU_LEAVE_W     0x3C048006u   /* lui a0, 0x8006 */
+#define TEXT_FREE_FN     0x80015A28u
+#define TEXT_MAKE_FN     0x80015548u
+#define TEXT_DRAW_FN     0x800157CCu
+#define MENU_SETUP_FN    0x8003A590u   /* once per main menu, before its texts are made */
+#define BAR_ON_FN        0x800439C8u
+#define BAR_OFF_FN       0x80043844u
+#define PLAY_SOUND_FN    0x80016C08u
+#define BAR_Y_STORE      0x80042BC4u   /* sh v0, 0xC(s1): y a bar slides to */
+#define BAR_Y_STORE_W    0xA622000Cu
+#define MENU_SCREEN      0x8005937Cu
+#define MENU_CURSOR      0x80045C24u
+#define MENU_FONT        0x8005FC98u
+#define PAD_EDGES        0x80019EC2u
+#define LEVEL_NUMBER     0x80019DCCu
+#define BAR1             0x800604ACu   /* 0x800602C0 + 0x1EC */
+#define BAR2_STATE       0x800606B4u
+#define BAR_ID           3u            /* table row the options screen sets for itself */
+
+#define LS_BASE   0x801F8400u
+#define LS_MAGIC  (LS_BASE + 0x00u)
+#define LS_TEXT   (LS_BASE + 0x04u)
+#define LS_OLD    (LS_BASE + 0x08u)   /* replaced text, freed once it is off screen */
+#define LS_WAIT   (LS_BASE + 0x0Cu)
+#define LS_PICK   (LS_BASE + 0x10u)   /* index into LEVELS */
+#define LS_CURSOR (LS_BASE + 0x14u)   /* cursor in the last frame */
+#define LS_SHOWN  (LS_BASE + 0x18u)   /* what LS_TEXT says: pick, or -1 */
+#define LS_START  (LS_BASE + 0x1Cu)   /* level number + 1 to start */
+#define LS_STRING (LS_BASE + 0x20u)
+#define LS_CUT    (LS_BASE + 0x3Cu)   /* 1 or 2: start this unreleased level */
+#define LS_MAGIC_V 0x54534C31u
+
+/* The game's own names (0x8006604C) in the order of its level list (0x80065F38). */
+static const struct { uint8_t level; const char* name; } LEVELS[] = {
+    {0, "HOTEL A ROOMS"}, {1, "HOTEL B BASEMENT"}, {17, "CONSTRUCTION YARD A"},
+    {8, "RESEARCH A"}, {11, "RESEARCH A2"}, {2, "POWER STORAGE A"},
+    {5, "POWER STORAGE A2"}, {14, "POWER STATION A"}, {15, "POWER STATION B"},
+    {3, "POWER STORAGE B"}, {6, "POWER STORAGE B2"}, {9, "RESEARCH B"},
+    {12, "RESEARCH B2"}, {19, "CONSTRUCTION YARD C2"}, {18, "CONSTRUCTION YARD B"},
+    {10, "RESEARCH C"}, {13, "RESEARCH C2"}, {4, "POWER STORAGE C"},
+    {7, "POWER STORAGE C2"}, {16, "POWER STATION C"}, {20, "SEWER A"},
+    {22, "SEWER A2"}, {26, "TLC A"}, {24, "COLD STORAGE A"}, {21, "SEWER B"},
+    {23, "SEWER B2"}, {27, "TLC B"}, {25, "COLD STORAGE B"},
+};
+#define LEVEL_COUNT_DISC ((int)(sizeof LEVELS / sizeof LEVELS[0]))
+
+/* ---- Unreleased levels: AIRDUCT A and TEMPLE ----
+ * The PS1 disc has their textures and names (levels 28 and 29) but empty level
+ * files. The 1997 PC version still has the maps, in the PS1 engine's own
+ * structures: only the pointers are file offsets, listed at the start of the
+ * file. TLC B is started in their place; its textures are swapped for theirs
+ * and its map block is overwritten with theirs before the engine reads it.
+ * The maps are read from the player's own copy (cutlevels\\AIRA.BIN and
+ * TEMPLE.BIN beside the program) and are never part of a release. */
+#define CUT_HOST_LEVEL   27u           /* TLC B */
+#define CUT_HOST_TEX     69u           /* its texture file; the two after it are theirs */
+#define CUT_HOST_BLOCK   0x800D5B78u   /* its map block: name, then the header */
+#define CUT_HOST_SIZE    0x615FCu
+#define CUT_FLAG         0x801F8440u   /* CUT_MAGIC + 1 or 2 while one is played */
+#define CUT_MAGIC        0x43555400u
+#define CUT_WARP         0x801F8444u   /* 1 or 2: the pause menu's warp chose one */
+#define LEVEL_EXIT_CODE  0x80064132u   /* s16; 8 = warp */
+#define LEVEL_CHOSEN     0x80063580u   /* the level a warp goes to */
+#define TEX_LOAD_FN      0x80075A1Cu
+#define TEX_LOAD_W       0x27BDFFE8u
+#define MAP_SETUP_FN     0x80078948u   /* a0 = header, a1 = texture base, a2 = name */
+#define MAP_SETUP_W      0x27BDFFC0u
+/* TLC B's own tables: the player's start, then the list of things to place (40
+ * bytes each, the player first, word 1 zero at the end), and two lists of
+ * things done in certain rooms (12 bytes each, 0xFFFF at the end). */
+#define CUT_START        0x800D3C70u   /* s16 x, y, z, heading */
+#define CUT_START_ROOM   0x800D48C8u   /* u16 room, u16 floor tile */
+#define CUT_THINGS       0x800D48CCu
+#define CUT_ROOM_LIST_A  0x800D383Cu
+#define CUT_ROOM_LIST_B  0x800D3938u
+/* Starting places as in the PC program's tables. */
+static const struct { const char* name; const char* file; int16_t start[4]; uint16_t room, tile; } CUT_LEVELS[2] = {
+    {"AIRDUCT A", "AIRA.BIN", {-8000, -376, 1875, 512}, 30, 1},
+    {"TEMPLE", "TEMPLE.BIN", {4527, -2731, -4452, 0}, 29, 26},
+};
+static struct { uint8_t* data; uint32_t size, start, name; } g_cut[2];
+
+static uint32_t cut_word(const uint8_t* p) {
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+/* File: words 0 length, 1 size of the pointer list, 4 length of the name,
+ * 5 number of pointers, 6.. their positions in the block; then the block. */
+static int cut_valid(const uint8_t* d, uint32_t size, uint32_t* start, uint32_t* name) {
+    uint32_t count, block;
+    if (size < 64u || cut_word(d) > size || cut_word(d) < 64u) return 0;
+    size = cut_word(d);
+    *start = 4u + cut_word(d + 4);
+    *name = cut_word(d + 16);
+    count = cut_word(d + 20);
+    if (*start >= size || (*start & 3u) || *name > 64u || (*name & 3u)) return 0;
+    block = size - *start;
+    if (block > CUT_HOST_SIZE || count > (*start - 24u) / 4u) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t at = cut_word(d + 24u + 4u * i);
+        if ((at & 3u) || at > block - 4u || cut_word(d + *start + at) > block) return 0;
+    }
+    return 1;
+}
+static int cut_ready(int n) {
+    static int tried[2];
+    char path[1024];
+    FILE* f;
+    long size;
+    char* slash;
+    if (tried[n]) return g_cut[n].data != NULL;
+    tried[n] = 1;
+    if (!GetModuleFileNameA(NULL, path, sizeof path - 40u) || !(slash = strrchr(path, '\\'))) return 0;
+    sprintf(slash + 1, "cutlevels\\%s", CUT_LEVELS[n].file);
+    if (!(f = fopen(path, "rb"))) return 0;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    rewind(f);
+    if (size > 0 && size < 0x200000L && (g_cut[n].data = malloc((size_t)size)) != NULL &&
+        (fread(g_cut[n].data, 1, (size_t)size, f) != (size_t)size ||
+         !cut_valid(g_cut[n].data, (uint32_t)size, &g_cut[n].start, &g_cut[n].name))) {
+        free(g_cut[n].data);
+        g_cut[n].data = NULL;
+    }
+    fclose(f);
+    if (!g_cut[n].data) return 0;
+    g_cut[n].size = cut_word(g_cut[n].data) - g_cut[n].start;
+    return 1;
+}
+/* 1 or 2 while an unreleased level is played, else 0. */
+static uint32_t cut_playing(void) {
+    const uint32_t n = psx_mod_read_word(CUT_FLAG) - CUT_MAGIC;
+    return (n == 1u || n == 2u) && psx_mod_read_word(LEVEL_NUMBER) == CUT_HOST_LEVEL ? n : 0u;
+}
+/* The pause menu's level warp: the game holds exit code 8 from the choice until
+ * the new level is up. Say which one it is: an unreleased level, or the host
+ * level itself. */
+static void cut_warp_vblank(void) {
+    uint32_t n;
+    if (psx_mod_read_word(LEVEL_UPDATE_FN) != LEVEL_UPDATE_W0 ||
+        psx_mod_read_half(LEVEL_EXIT_CODE) != 8u) return;
+    n = psx_mod_read_word(LEVEL_CHOSEN) == CUT_HOST_LEVEL ? psx_mod_read_word(CUT_WARP) : 0u;
+    psx_mod_write_word(CUT_FLAG, n == 1u || n == 2u ? CUT_MAGIC + n : 0u);
+}
+/* Which mission briefing plays before a level (a0 = level number). Ask for the
+ * unreleased level's own number: the game's table has none for either. */
+#define BRIEFING_FN      0x800BD0ACu
+#define BRIEFING_W       0x27BDFFF0u   /* addiu sp, sp, -0x10 */
+static void cut_briefing(struct CPUState* cpu, uint32_t address) {
+    const uint32_t n = cut_playing();
+    if (n && psx_mod_read_word(address) == BRIEFING_W && cpu->gpr[4] == CUT_HOST_LEVEL)
+        cpu->gpr[4] = 27u + n;
+}
+static void cut_textures(struct CPUState* cpu, uint32_t address) {
+    const uint32_t n = cut_playing();
+    if (psx_mod_read_word(address) != TEX_LOAD_W) return;
+    if (!n) psx_mod_write_word(CUT_FLAG, 0);
+    else if ((cpu->gpr[4] & 0xFFFFu) == CUT_HOST_TEX && cut_ready((int)n - 1)) cpu->gpr[4] += n;
+}
+static void cut_map(struct CPUState* cpu, uint32_t address) {
+    const uint32_t n = cut_playing();
+    const uint8_t *d, *b;
+    if (!n || psx_mod_read_word(address) != MAP_SETUP_W || cpu->gpr[6] != CUT_HOST_BLOCK ||
+        !cut_ready((int)n - 1)) return;
+    d = g_cut[n - 1u].data;
+    b = d + g_cut[n - 1u].start;
+    for (uint32_t i = 0; i + 4u <= g_cut[n - 1u].size; i += 4u)
+        psx_mod_write_word(CUT_HOST_BLOCK + i, cut_word(b + i));
+    for (uint32_t i = 0, count = cut_word(d + 20); i < count; i++) {
+        const uint32_t at = cut_word(d + 24u + 4u * i);
+        psx_mod_write_word(CUT_HOST_BLOCK + at, CUT_HOST_BLOCK + cut_word(b + at));
+    }
+    for (uint32_t i = 0; i < 4u; i++)
+        psx_mod_write_half(CUT_START + 2u * i, (uint16_t)CUT_LEVELS[n - 1u].start[i]);
+    psx_mod_write_half(CUT_START_ROOM, CUT_LEVELS[n - 1u].room);
+    psx_mod_write_half(CUT_START_ROOM + 2u, CUT_LEVELS[n - 1u].tile);
+    psx_mod_write_word(CUT_THINGS + 4u, 0);
+    psx_mod_write_word(CUT_ROOM_LIST_A, 0xFFFFu);
+    psx_mod_write_word(CUT_ROOM_LIST_B, 0xFFFFu);
+    cpu->gpr[4] = CUT_HOST_BLOCK + g_cut[n - 1u].name;
+    psx_mod_counter_add("cutlevel.loaded", 1);
+}
+
+/* What the menu offers: the disc's levels, then the unreleased ones found. */
+static int level_count(void) {
+    return LEVEL_COUNT_DISC + cut_ready(0) + cut_ready(1);
+}
+static int level_cut(int pick) {       /* 0, or 1 / 2 for an unreleased level */
+    if (pick < LEVEL_COUNT_DISC) return 0;
+    return pick == LEVEL_COUNT_DISC && cut_ready(0) ? 1 : 2;
+}
+static const char* level_name(int pick) {
+    const int cut = level_cut(pick);
+    return cut ? CUT_LEVELS[cut - 1].name : LEVELS[pick].name;
+}
+
+static int menu_resident(void) {
+    return psx_mod_read_word(OVERLAY_BASE) == FRONT_W0 &&
+           psx_mod_read_word(MENU_FRAME_FN) == MENU_FRAME_W;
+}
+
+static uint32_t guest(struct CPUState* cpu, uint32_t fn, uint32_t a0, uint32_t a1,
+                      uint32_t a2, uint32_t a3) {
+    return psx_mod_call_guest(cpu, fn, cpu->gpr[31], a0, a1, a2, a3);
+}
+
+static void menu_level_text(struct CPUState* cpu, int shown) {
+    const char* s = shown < 0 ? "LEVEL SELECT" : level_name(shown);
+    uint32_t i, text;
+    for (i = 0; s[i]; i++) psx_mod_write_byte(LS_STRING + i, (uint8_t)s[i]);
+    psx_mod_write_byte(LS_STRING + i, 0);
+    text = guest(cpu, TEXT_MAKE_FN, MENU_FONT, LS_STRING, 0, 0);
+    psx_mod_write_word(LS_OLD, psx_mod_read_word(LS_TEXT));
+    psx_mod_write_word(LS_WAIT, 3);
+    psx_mod_write_word(LS_TEXT, text);
+    psx_mod_write_word(LS_SHOWN, (uint32_t)shown);
+}
+
+static void menu_frame(struct CPUState* cpu, uint32_t address) {
+    const uint32_t sp = cpu->gpr[29];
+    int prev, cur, pick, want, on;
+    uint32_t edges, text, ot;
+    (void)address;
+    if (!menu_resident() || psx_mod_read_word(MENU_SCREEN) != 3u) {
+        /* Leaving: the screen number has changed, the bars are sliding out. */
+        if (!menu_resident() || psx_mod_read_word(LS_MAGIC) != LS_MAGIC_V ||
+            !psx_mod_read_word(LS_TEXT)) return;
+    }
+    if (psx_mod_read_word(LS_MAGIC) != LS_MAGIC_V) {
+        for (uint32_t a = LS_BASE; a < LS_BASE + 0x40u; a += 4u) psx_mod_write_word(a, 0);
+        psx_mod_write_word(LS_MAGIC, LS_MAGIC_V);
+    }
+    cur = (int)psx_mod_read_word(MENU_CURSOR);
+    if (!psx_mod_read_word(LS_TEXT)) {      /* the menu has just been set up */
+        psx_mod_write_word(LS_START, 0);
+        psx_mod_write_word(LS_OLD, 0);
+        psx_mod_write_word(LS_CURSOR, (uint32_t)cur);
+        menu_level_text(cpu, cur == 3 ? (int)psx_mod_read_word(LS_PICK) : -1);
+        psx_mod_write_half(0x8005FF10u + 2u * BAR_ID,
+                           psx_mod_read_half(psx_mod_read_word(LS_TEXT)));
+        psx_mod_write_half(0x8005FDB8u + 2u * BAR_ID, 0xC8);
+        psx_mod_write_half(0x80045E38u + 2u * BAR_ID, 0x32);
+        psx_mod_write_byte(0x80045CD8u + 4u * BAR_ID, 0);
+        psx_mod_write_byte(0x80045CD9u + 4u * BAR_ID, 0xA0);
+        psx_mod_write_byte(0x80045CDAu + 4u * BAR_ID, 0x80);
+        psx_mod_write_half(BAR1 + 4u, BAR_ID);
+        psx_mod_write_word(BAR1 + 0x1Cu, 3);
+    }
+    prev = (int)psx_mod_read_word(LS_CURSOR);
+    pick = (int)psx_mod_read_word(LS_PICK);
+    if (pick < 0 || pick >= level_count()) pick = 0;
+    edges = psx_mod_read_half(PAD_EDGES);
+    /* The game has moved the cursor through 0, 1, 2; the order here is 0, 1, 3, 2. */
+    if ((edges & 0x5000u) == 0x4000u) cur = prev == 0 ? 1 : prev == 1 ? 3 : prev == 3 ? 2 : 0;
+    if ((edges & 0x5000u) == 0x1000u) cur = prev == 0 ? 2 : prev == 2 ? 3 : prev == 3 ? 1 : 0;
+    psx_mod_write_word(MENU_CURSOR, (uint32_t)cur);
+    psx_mod_write_word(LS_CURSOR, (uint32_t)cur);
+    if (cur == 3 && psx_mod_read_word(BAR2_STATE) != 2u && (edges & 0xA000u) && prev == 3) {
+        pick = (pick + ((edges & 0x2000u) ? 1 : level_count() - 1)) % level_count();
+        psx_mod_write_word(LS_PICK, (uint32_t)pick);
+        psx_mod_write_word(sp + 0x10u, 0xF);
+        psx_mod_write_word(sp + 0x14u, 4);
+        psx_mod_write_word(sp + 0x18u, 0xFFFFFFFFu);
+        (void)guest(cpu, PLAY_SOUND_FN, 0, 0x1024, 0xFF, 0xF);
+    }
+    /* X or START: the game has played its sound and sent the bars out, which it
+     * does only once the menu is ready. Take its own new-game way out. */
+    if (cur == 3 && (edges & 0x840u) && psx_mod_read_word(BAR2_STATE) == 2u &&
+        psx_mod_read_word(MENU_SCREEN) == 3u) {
+        const int cut = level_cut(pick);
+        psx_mod_write_word(LS_START, 1u + (cut ? CUT_HOST_LEVEL : LEVELS[pick].level));
+        psx_mod_write_word(LS_CUT, (uint32_t)cut);
+        psx_mod_write_half(sp + 0x3F8u, 1);
+    }
+    if (psx_mod_read_word(LS_OLD)) {
+        const uint32_t wait = psx_mod_read_word(LS_WAIT);
+        if (wait) psx_mod_write_word(LS_WAIT, wait - 1u);
+        else {
+            (void)guest(cpu, TEXT_FREE_FN, psx_mod_read_word(LS_OLD), 0, 0, 0);
+            psx_mod_write_word(LS_OLD, 0);
+        }
+    }
+    want = cur == 3 ? pick : -1;
+    if (want != (int)psx_mod_read_word(LS_SHOWN) && !psx_mod_read_word(LS_OLD)) {
+        menu_level_text(cpu, want);
+        /* New width; a nudge makes the bar rebuild its shape for it. */
+        psx_mod_write_half(BAR1 + 0x12u, psx_mod_read_half(psx_mod_read_word(LS_TEXT)));
+        psx_mod_write_half(BAR1 + 6u, (uint16_t)(psx_mod_read_half(BAR1 + 6u) + 16u));
+    }
+    on = cur == 3;
+    text = psx_mod_read_word(LS_TEXT);
+    ot = 0x8005DD60u + 40u * psx_mod_read_half(0x80044FB6u) - 0x10u;
+    psx_mod_write_word(sp + 0x10u, psx_mod_read_word(on ? 0x8005DD34u : 0x8005DF44u));
+    if (text)
+        (void)guest(cpu, TEXT_DRAW_FN, ot, text,
+                    (uint32_t)((int16_t)psx_mod_read_half(BAR1 + 6u) >> 3),
+                    (uint32_t)(int32_t)(int16_t)psx_mod_read_half(BAR1 + 8u));
+    if (psx_mod_read_word(BAR1 + 0x1Cu) == 1u)
+        (void)guest(cpu, on ? BAR_ON_FN : BAR_OFF_FN, 1, 0, 0, 0);
+}
+
+static void menu_drop_texts(struct CPUState* cpu) {
+    const uint32_t text = psx_mod_read_word(LS_TEXT), old = psx_mod_read_word(LS_OLD);
+    psx_mod_write_word(LS_TEXT, 0);
+    psx_mod_write_word(LS_OLD, 0);
+    if (text) (void)guest(cpu, TEXT_FREE_FN, text, 0, 0, 0);
+    if (old) (void)guest(cpu, TEXT_FREE_FN, old, 0, 0, 0);
+}
+
+/* The menu is being set up again (first time, or back from another screen). */
+static void menu_setup(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!menu_resident() || psx_mod_read_word(LS_MAGIC) != LS_MAGIC_V) return;
+    menu_drop_texts(cpu);
+}
+
+static void menu_leave(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!menu_resident() || psx_mod_read_word(MENU_LEAVE_FN) != MENU_LEAVE_W ||
+        psx_mod_read_word(LS_MAGIC) != LS_MAGIC_V) return;
+    menu_drop_texts(cpu);
+    psx_mod_write_word(CUT_FLAG, 0);
+    if (psx_mod_read_word(LS_START)) {
+        psx_mod_write_word(LEVEL_NUMBER, psx_mod_read_word(LS_START) - 1u);
+        if (psx_mod_read_word(LS_CUT)) psx_mod_write_word(CUT_FLAG, CUT_MAGIC + psx_mod_read_word(LS_CUT));
+    }
+    psx_mod_write_word(LS_START, 0);
+    if (psx_mod_read_word(MENU_CURSOR) == 3u) psx_mod_write_word(MENU_CURSOR, 0);
+}
+
+/* Four rows between the title and the "X - SELECT" line instead of three. */
+static void menu_bar_y(struct CPUState* cpu, uint32_t address) {
+    static const uint8_t row_of_bar[5] = {0, 2, 0, 1, 3};
+    const uint32_t bar = (cpu->gpr[17] - 0x800602C0u) / 0x1ECu;
+    (void)address;
+    if (bar < 1u || bar > 4u || psx_mod_read_word(MENU_SCREEN) != 3u) return;
+    cpu->gpr[2] = cpu->gpr[4] + cpu->gpr[3] * (165u + 85u * row_of_bar[bar]) / 100u;
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_level_select) {
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", MENU_FRAME_FN, menu_frame);
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", MENU_SETUP_FN, menu_setup);
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", MENU_LEAVE_FN, menu_leave);
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", TEX_LOAD_FN, cut_textures);
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", MAP_SETUP_FN, cut_map);
+    (void)psx_mod_register_vblank_plugin("tenka.levelselect", cut_warp_vblank);
+    (void)psx_mod_register_function_entry_plugin("tenka.levelselect", BRIEFING_FN, cut_briefing);
+    (void)psx_mod_register_instruction_plugin("tenka.levelselect", BAR_Y_STORE, BAR_Y_STORE_W,
+                                              menu_bar_y);
+}
+
+/* ---- Hidden pause menu entries ----
+ * The pause menu (0x800A87B4) always contains LEVEL WARP and ALL WEAPONS; two
+ * halfwords decide whether they are shown. */
+#define PAUSE_MENU_CODE   0x800A8A2Cu
+#define PAUSE_MENU_CODE_W 0x263162C6u  /* addiu s1, s1, 0x62C6 */
+
+static void pause_cheats_vblank(void) {
+    if (psx_mod_read_word(PAUSE_MENU_CODE) != PAUSE_MENU_CODE_W) return;
+    if (psx_mod_read_half(0x800662C6u) == 0u) psx_mod_write_half(0x800662C6u, 1);
+    if (psx_mod_read_half(0x800662C8u) == 0u) psx_mod_write_half(0x800662C8u, 1);
+}
+
+/* LEVEL WARP's list. The game shows 8 of 28 names, stops at both ends and
+ * ignores the pad for 12 frames after each step. Step for it instead: every
+ * press counts, the ends wrap around, and the unreleased levels follow the
+ * others (the game's own order table continues with them: 28, 29). */
+#define WARP_FRAME_FN   0x800A5E8Cu   /* the list's input, once per frame */
+#define WARP_FRAME_W    0x3C028006u
+#define WARP_PICK_FN    0x800A5BC0u   /* X on a name */
+#define WARP_PICK_W     0x3C028004u
+#define WARP_BUILD_FN   0x800A5C74u   /* makes the texts for the names shown */
+#define WARP_ORDER      0x80065F38u   /* u32 level numbers in list order */
+#define WARP_AVAILABLE  0x80065BC4u   /* u16 per level number */
+#define WARP_TOP        0x8003A0C8u   /* s16 first name shown */
+#define WARP_ROW        0x80039ED8u   /* s16 1..8 */
+#define WARP_TEXTS      0x80039F1Cu   /* text pointers, title first */
+#define WARP_TEXT_COUNT 0x80039EDAu   /* s16 */
+#define WARP_WAIT       0x800662DAu   /* s16 frames until the pad counts again */
+#define WARP_ROWS       8
+#define PLAYER_LIFE     0x80019DD0u   /* s16, 100 in a new game */
+#define PLAYER_SHIELD   0x80019DD2u   /* s16, 200 in a new game */
+
+static int warp_cut(int n) {
+    return psx_mod_feature_active("scus-94409.controls", "level-select") && cut_ready(n);
+}
+static void warp_frame(struct CPUState* cpu, uint32_t address) {
+    const uint32_t edges = psx_mod_read_half(PAD_EDGES), sp = cpu->gpr[29], ra = cpu->gpr[31];
+    const int a = warp_cut(0), t = warp_cut(1), total = LEVEL_COUNT_DISC + a + t;
+    int top = (int16_t)psx_mod_read_half(WARP_TOP), old = top, pos;
+    if (psx_mod_read_word(address) != WARP_FRAME_W) return;
+    psx_mod_write_word(WARP_ORDER + 4u * 28u, a ? 28u : 29u);
+    psx_mod_write_word(WARP_ORDER + 4u * 29u, 29u);
+    /* The game marks these two as not available: dimmed, and refused. */
+    psx_mod_write_half(WARP_AVAILABLE + 2u * 28u, (uint16_t)a);
+    psx_mod_write_half(WARP_AVAILABLE + 2u * 29u, (uint16_t)t);
+    psx_mod_write_half(WARP_WAIT, 0);
+    if ((edges & 0x5000u) != 0x1000u && (edges & 0x5000u) != 0x4000u) return;
+    psx_mod_write_half(PAD_EDGES, (uint16_t)(edges & ~0x5000u));   /* done here */
+    pos = top + (int16_t)psx_mod_read_half(WARP_ROW) - 1 + ((edges & 0x4000u) ? 1 : -1);
+    pos = pos < 0 ? total - 1 : pos >= total ? 0 : pos;
+    if (pos < top) top = pos;
+    if (pos >= top + WARP_ROWS) top = pos - WARP_ROWS + 1;
+    cpu->gpr[29] = sp - 0x40u;                /* room for stack arguments */
+    if (top != old) {
+        const int count = (int16_t)psx_mod_read_half(WARP_TEXT_COUNT);
+        for (int i = 0; i < count && i <= WARP_ROWS; i++)
+            (void)guest(cpu, TEXT_FREE_FN, psx_mod_read_word(WARP_TEXTS + 4u * (uint32_t)i), 0, 0, 0);
+        psx_mod_write_half(WARP_TEXT_COUNT, 0);
+        psx_mod_write_half(WARP_TOP, (uint16_t)top);
+        (void)guest(cpu, WARP_BUILD_FN, 0, 0, 0, 0);
+    }
+    psx_mod_write_half(WARP_ROW, (uint16_t)(pos - top + 1));
+    psx_mod_write_word(cpu->gpr[29] + 0x10u, 0xF);
+    psx_mod_write_word(cpu->gpr[29] + 0x14u, 1);
+    psx_mod_write_word(cpu->gpr[29] + 0x18u, 0xFFFFFFFFu);
+    (void)guest(cpu, PLAY_SOUND_FN, 0x10, 0xE00, 0x7D, 0xF);
+    cpu->gpr[29] = sp;
+    cpu->gpr[31] = ra;
+}
+static void warp_pick(struct CPUState* cpu, uint32_t address) {
+    const uint32_t at = WARP_ORDER + 4u * (uint32_t)((int16_t)psx_mod_read_half(WARP_TOP) +
+                                                     (int16_t)psx_mod_read_half(WARP_ROW) - 1);
+    uint32_t level;
+    (void)cpu;
+    if (psx_mod_read_word(address) != WARP_PICK_W) return;
+    level = psx_mod_read_word(at);
+    psx_mod_write_word(CUT_WARP, level == 28u ? 1u : level == 29u ? 2u : 0u);
+    /* The game carries both over; a warp starts afresh. Weapons are kept. */
+    psx_mod_write_half(PLAYER_LIFE, 100);
+    psx_mod_write_half(PLAYER_SHIELD, 200);
+    /* The game goes on to read the level here; warp_frame puts it back. */
+    if (level == 28u || level == 29u) psx_mod_write_word(at, CUT_HOST_LEVEL);
+}
+
+static int menu_kind(void) {
+    if (psx_mod_read_word(LEVEL_UPDATE_FN) == LEVEL_UPDATE_W0)
+        return psx_mod_read_half(PAUSE_FLAG) != 0;
+    if (!menu_resident()) return 0;
+    return psx_mod_read_word(MENU_SCREEN) == 3u && psx_mod_read_word(LS_MAGIC) == LS_MAGIC_V &&
+           psx_mod_read_word(LS_TEXT) && psx_mod_read_word(MENU_CURSOR) == 3u ? 2 : 1;
+}
+/* Test only: wheel steps without a focused window. */
+static int wheel_command(const char* args, char* reply, int cap) {
+    g_wheel += atof(args ? args : "");
+    return snprintf(reply, (size_t)cap, "ok") > 0;
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_pause_cheats) {
+    (void)psx_mod_register_vblank_plugin("tenka.pausecheats", pause_cheats_vblank);
+    (void)psx_mod_register_function_entry_plugin("tenka.pausecheats", WARP_FRAME_FN, warp_frame);
+    (void)psx_mod_register_function_entry_plugin("tenka.pausecheats", WARP_PICK_FN, warp_pick);
+    if (getenv("PSX_DEBUG_SERVER")) (void)psx_mod_register_command("tenka.wheel", wheel_command);
+}
+
 
 static int g_skip_mode;      /* 0 off, 1 intro only, 2 all */
 static int g_intro_done;
@@ -744,6 +1307,7 @@ static void fps60_vsync(struct CPUState* cpu, uint32_t address) {
 #define LOGIC_TICK_MS    32
 static int32_t g_tick_acc;
 static int g_tick = 1;
+static int32_t g_obj_ms;             /* game time since the objects last ran */
 
 static void fps60_dt(struct CPUState* cpu, uint32_t address) {
     /* v0 = HBlank count; the game computes (v0 + 15) >> 4. */
@@ -752,6 +1316,7 @@ static void fps60_dt(struct CPUState* cpu, uint32_t address) {
     g_dt_rem = t & 15u;
     cpu->gpr[2] = (t & ~15u) - 15u;
     g_tick_acc += (int32_t)(t >> 4);
+    g_obj_ms += (int32_t)(t >> 4);
     if (g_tick_acc >= LOGIC_TICK_MS) {
         g_tick_acc -= LOGIC_TICK_MS;
         if (g_tick_acc > LOGIC_TICK_MS) g_tick_acc = LOGIC_TICK_MS;
@@ -874,7 +1439,276 @@ static void fps60_stamina_end(struct CPUState* cpu, uint32_t address) {
     psx_mod_write_half(RUN_ALLOWED, g_st_run);
 }
 
+/* Every object but the player (enemies, pickups, doors, lifts) runs on the
+ * 30 Hz tick. 0x80087830 walks the object list 0x800565F0[1..127] (1 is the
+ * player) and calls each object's update function (+0xB4), skipping objects
+ * that have none: on other frames the loaded pointer reads as none. Their code
+ * mixes per-frame counts with the frame time, so on a tick they see the time
+ * since their last run (about 33 ms), and the real one is put back after the
+ * loop. The +0xB8 message calls (damage, triggers) still run every frame. */
+#define OBJ_UPDATE_TEST    0x8008791Cu
+#define OBJ_UPDATE_TEST_W  0x10400003u   /* beqz v0, 0x8008792C */
+#define OBJ_UPDATE_END     0x80087948u
+#define OBJ_UPDATE_END_W   0x0C01A1A4u   /* jal 0x80068690 */
+
+static int g_obj_dt_set;
+static uint16_t g_obj_dt_real;
+
+static void fps60_object(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (psx_mod_read_word(DEMO_MODE) != 0u) return;
+    if (cpu->gpr[17] == psx_mod_read_word(PLAYER_PTR)) return;
+    if (!g_tick) {
+        cpu->gpr[2] = 0u;
+        return;
+    }
+    if (!g_obj_dt_set) {
+        int32_t ms = g_obj_ms > 100 ? 100 : g_obj_ms;
+        g_obj_dt_real = psx_mod_read_half(DT_ADDR);
+        if (ms > (int32_t)g_obj_dt_real) psx_mod_write_half(DT_ADDR, (uint16_t)ms);
+        g_obj_dt_set = 1;
+    }
+}
+static void fps60_objects_end(struct CPUState* cpu, uint32_t address) {
+    (void)cpu; (void)address;
+    if (g_obj_dt_set) psx_mod_write_half(DT_ADDR, g_obj_dt_real);
+    g_obj_dt_set = 0;
+    if (g_tick) g_obj_ms = 0;
+}
+
+/* Counters that step by a constant once per drawn frame. On frames between
+ * two logic ticks the constant is taken off first, so the add changes nothing:
+ * walk phase, weapon sway, a 5-frame blink, the target box countdown, the
+ * rapid-fire and charge counters, look-up/down keys, two weapon glow levels. */
+static const uint32_t HOLD_SITES[][2] = {
+    {0x800A05B8u, 0x24420001u}, {0x800B1C90u, 0x24420001u}, {0x800AC0CCu, 0x24420001u},
+    {0x8008F480u, 0x2442FFFFu}, {0x800B1170u, 0x2442FFFFu}, {0x800B1308u, 0x24420001u},
+    {0x800A0A00u, 0x2442FFF8u}, {0x800A0A40u, 0x24420008u},
+    {0x800B0994u, 0x24420020u}, {0x800B0998u, 0x24630020u},
+};
+static void fps60_hold(struct CPUState* cpu, uint32_t address) {
+    const uint32_t op = psx_mod_read_word(address);      /* addiu rX, rX, imm */
+    if (!g_tick) cpu->gpr[(op >> 21) & 31u] -= (uint32_t)(int32_t)(int16_t)op;
+}
+/* The same for the weapon glow while it rises. Its adds share a branch delay
+ * slot, so the two stores (sb v0 / sb v1) are hooked: +0x20 is taken off. */
+#define GLOW_A           0x800B08CCu
+#define GLOW_A_W         0xA022B5D8u
+#define GLOW_B           0x800B08DCu
+#define GLOW_B_W         0xA023B5E0u
+static void fps60_glow(struct CPUState* cpu, uint32_t address) {
+    if (!g_tick) cpu->gpr[address == GLOW_A ? 2 : 3] -= 0x20u;
+}
+
+/* View bob and footsteps: the stride phase 0x80063584 grows by the walking
+ * speed once per frame, standing (0x800A14C4) and crouched (0x800A179C).
+ * Turning adds the turn speed (+0xDA) to the yaw once per frame
+ * (0x800A1140). All are scaled by dt/33, so they stay smooth at 60 fps. */
+#define STRIDE_A         0x800A14C4u
+#define STRIDE_B         0x800A179Cu
+#define STRIDE_W         0x00621821u   /* addu v1, v1, v0 */
+#define TURN_ADD         0x800A1140u
+#define TURN_ADD_W       0x00431021u   /* addu v0, v0, v1 */
+static int32_t g_stride_rem, g_turn_rem;
+
+static int32_t scale_dt(int32_t v, int32_t* rem) {
+    const int32_t n = v * fps60_dt_ms() + *rem;
+    *rem = n % 33;
+    return n / 33;
+}
+static void fps60_stride(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (psx_mod_read_word(DEMO_MODE) != 0u) return;
+    cpu->gpr[2] = (uint32_t)scale_dt((int32_t)cpu->gpr[2], &g_stride_rem);
+}
+static void fps60_turn(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (psx_mod_read_word(DEMO_MODE) != 0u) return;
+    if ((int16_t)cpu->gpr[3] == 0) g_turn_rem = 0;
+    cpu->gpr[3] = (uint32_t)scale_dt((int16_t)cpu->gpr[3], &g_turn_rem);
+}
+
+/* Weapon model animation (recoil, moving parts): one routine per weapon,
+ * called every frame by 0x800B2EC0, plus a spin (0x800B7068). They only move
+ * model parts by fixed steps, so they are left out between ticks. */
+static const uint32_t WEAPON_ANIM_FNS[] = {
+    0x800B3BFCu, 0x800B3F8Cu, 0x800B44B4u, 0x800B4AA4u, 0x800B4E98u,
+    0x800B533Cu, 0x800B587Cu, 0x800B5D4Cu, 0x800B7068u,
+};
+static int fps60_weapon_anim(struct CPUState* cpu, uint32_t address) {
+    (void)cpu; (void)address;
+    return !g_tick;                   /* 1: handled, nothing to do */
+}
+
+/* Walking backwards: forward pushes are scaled by the frame time, the three
+ * backward ones (run, walk, crouch) are a constant per frame, tuned for 33 ms.
+ * v1 holds the push when it is added to the z speed (one site per case) and
+ * taken from the x speed (shared). Scaled by dt/33 like the rest. */
+#define BACK_Z_W         0x962200D4u   /* lhu v0, 0xD4(s1) */
+#define BACK_X           0x800A09C0u
+#define BACK_X_W         0x00431023u   /* subu v0, v0, v1 */
+static const uint32_t BACK_Z_SITES[] = { 0x800A08CCu, 0x800A0938u, 0x800A098Cu };
+static int32_t g_back_z_rem, g_back_x_rem;
+static void fps60_back(struct CPUState* cpu, uint32_t address) {
+    if (psx_mod_read_word(DEMO_MODE) != 0u) return;
+    cpu->gpr[3] = (uint32_t)scale_dt((int32_t)cpu->gpr[3],
+                                     address == BACK_X ? &g_back_x_rem : &g_back_z_rem);
+}
+
+/* Room lights and animated screens: 0x80078CF4 calls each visible room's
+ * routines once per frame. They step a fade or a picture number, then write
+ * colours or texture coordinates into the room model's GPU packets. There are
+ * two sets of packets, used in turn, and only the one being built is written.
+ * Between ticks the step must not run, but this frame's set still needs the
+ * result of the last one: the colours and texture words are copied over from
+ * the other set, and the call goes to an empty game routine. */
+#define LIGHTS_A         0x80079148u
+#define LIGHTS_B         0x80079224u
+#define LIGHTS_W         0x3C028005u   /* lui v0, 0x8005 (v1 = routine) */
+#define EMPTY_FN         0x80011FB4u
+#define MODEL_TABLE      0x800559B4u   /* 44 bytes each: +2 count, +0x28 list */
+#define PACKET_SETS      0x800595B8u   /* +0x24, +0x28: the two sets */
+#define DRAW_SET_PTR     0x80066204u   /* -> index (0, 1) of the set being built */
+
+static int guest_ram(uint32_t a, uint32_t size) {
+    return !(a & 3u) && a >= 0x80010000u && a < 0x80200000u && size <= 0x80200000u - a;
+}
+static void copy_model_look(uint32_t model) {
+    uint32_t sets, cur, src, dst, list, count, i;
+    if (!guest_ram(model, 44u)) return;
+    sets = psx_mod_read_word(PACKET_SETS);
+    cur = psx_mod_read_word(DRAW_SET_PTR);
+    if (!guest_ram(sets, 0x2Cu)) return;
+    if (!guest_ram(cur, 4u) && ((cur & 3u) || cur < 0x1F800000u || cur > 0x1F8003FCu))
+        return;                                            /* it is in the scratchpad */
+    cur = psx_mod_read_word(cur);
+    if (cur > 1u) return;
+    dst = psx_mod_read_word(sets + 0x24u + 4u * cur);
+    src = psx_mod_read_word(sets + 0x24u + 4u * (cur ^ 1u));
+    list = psx_mod_read_word(model + 0x28u);
+    count = psx_mod_read_half(model + 2u);
+    if (!guest_ram(list, count * 12u)) return;
+    for (i = 0; i < count; i++) {
+        const uint32_t off = psx_mod_read_word(list + 12u * i) << 2;
+        const uint32_t s = src + off, d = dst + off;
+        uint32_t code, w = 1u, v, corners;
+        if (!guest_ram(s, 52u) || !guest_ram(d, 52u)) continue;
+        code = psx_mod_read_word(s + 4u) >> 24;
+        if ((code & 0xE0u) != 0x20u ||                     /* polygons only */
+            ((code ^ (psx_mod_read_word(d + 4u) >> 24)) & 0xFCu)) continue;
+        corners = (code & 8u) ? 4u : 3u;
+        for (v = 0; v < corners; v++) {
+            if (v == 0u || (code & 0x10u)) {               /* colour */
+                psx_mod_write_word(d + 4u * w, psx_mod_read_word(s + 4u * w));
+                w++;
+            }
+            w++;                                           /* position: kept */
+            if (code & 4u) {                               /* texture */
+                psx_mod_write_word(d + 4u * w, psx_mod_read_word(s + 4u * w));
+                w++;
+            }
+        }
+    }
+}
+static void fps60_lights(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!g_tick && cpu->gpr[3] != 0u && psx_mod_read_word(EMPTY_FN) == 0x03E00008u &&
+        psx_mod_read_word(EMPTY_FN + 4u) == 0u) {
+        copy_model_look(psx_mod_read_word(MODEL_TABLE) + 4u * cpu->gpr[4]);  /* a0 = 11 n */
+        cpu->gpr[3] = EMPTY_FN;
+    }
+}
+
+/* Sparks, flashes, debris (object types from 1000): 0x8009D7C4 moves, fades
+ * and draws one effect per call, all in one routine and by fixed steps. Their
+ * life time is counted in the object update, already on the tick. Between
+ * ticks the effect is drawn as usual, and its data (*(obj+4), a block of the
+ * game's allocator, size in the word before it) is put back before its next
+ * step. It cannot be put back at once: the block also holds the GPU packets
+ * just queued. Nothing is put back if the block changed in the meantime. */
+#define EFFECT_FN        0x8009D7C4u
+#define EFFECT_FN_W      0x27BDFFE8u   /* addiu sp, sp, -0x18 */
+#define EFFECT_END       0x8009D8F0u
+#define EFFECT_END_W     0x8FBF0010u   /* lw ra, 0x10(sp) */
+#define FRAME_COUNT      0x8006419Cu
+#define FX_SLOTS         64
+#define FX_MAX_WORDS     8192u
+typedef struct {
+    uint32_t obj, data, words, frame, cap;
+    uint32_t* before;
+    uint32_t* after;
+} FxSave;
+static FxSave g_fx[FX_SLOTS];
+static FxSave* g_fx_open;
+
+static void fps60_effect(struct CPUState* cpu, uint32_t address) {
+    const uint32_t obj = cpu->gpr[4], frame = psx_mod_read_word(FRAME_COUNT);
+    uint32_t data, words, i;
+    FxSave *f = NULL, *spare = NULL;
+    (void)address;
+    g_fx_open = NULL;
+    if (psx_mod_read_word(DEMO_MODE) != 0u) return;
+    data = psx_mod_read_word(obj + 4u);
+    if (data < 0x80010000u || data >= 0x80200000u || (data & 3u)) return;
+    words = (psx_mod_read_word(data - 4u) & 0x00FFFFFCu) >> 2;
+    if (words == 0u || words > FX_MAX_WORDS || data + words * 4u > 0x80200000u) return;
+    for (i = 0; i < FX_SLOTS; i++) {
+        FxSave* e = &g_fx[i];
+        if (e->obj == obj) { f = e; break; }
+        /* An effect not drawn in the previous frame is over or out of view. */
+        if (!spare && (e->obj == 0u || frame - e->frame > 1u)) spare = e;
+    }
+    if (f) {
+        if (f->frame == frame) return;            /* drawn twice in one frame */
+        if (f->frame + 1u == frame && f->data == data && f->words == words) {
+            for (i = 0; i < words && psx_mod_read_word(data + i * 4u) == f->after[i]; i++) {}
+            if (i == words) {
+                for (i = 0; i < words; i++)
+                    if (f->before[i] != f->after[i])
+                        psx_mod_write_word(data + i * 4u, f->before[i]);
+                psx_mod_counter_add("fps60.fx_back", 1);
+            } else {
+                psx_mod_counter_add("fps60.fx_changed", 1);
+            }
+        }
+        f->obj = 0u;
+    } else {
+        f = spare;
+    }
+    if (g_tick) return;
+    if (!f) { psx_mod_counter_add("fps60.fx_full", 1); return; }
+    if (f->cap < words) {
+        uint32_t* b = (uint32_t*)realloc(f->before, words * 4u);
+        uint32_t* a;
+        if (!b) return;
+        f->before = b;
+        a = (uint32_t*)realloc(f->after, words * 4u);
+        if (!a) return;
+        f->after = a;
+        f->cap = words;
+    }
+    for (i = 0; i < words; i++) f->before[i] = psx_mod_read_word(data + i * 4u);
+    f->obj = obj; f->data = data; f->words = words; f->frame = frame;
+    g_fx_open = f;
+}
+static void fps60_effect_end(struct CPUState* cpu, uint32_t address) {
+    uint32_t i;
+    (void)cpu; (void)address;
+    if (!g_fx_open) return;
+    for (i = 0; i < g_fx_open->words; i++)
+        g_fx_open->after[i] = psx_mod_read_word(g_fx_open->data + i * 4u);
+    g_fx_open = NULL;
+}
+
 static void fps60_activate(void) {
+    int i;
+    for (i = 0; i < FX_SLOTS; i++) g_fx[i].obj = 0u;
+    g_fx_open = NULL;
+    g_stride_rem = g_turn_rem = g_back_z_rem = g_back_x_rem = 0;
+    for (i = 0; i < (int)(sizeof WEAPON_ANIM_FNS / sizeof WEAPON_ANIM_FNS[0]); i++)
+        (void)psx_mod_set_function_replacement(WEAPON_ANIM_FNS[i], fps60_weapon_anim);
+    g_obj_ms = 0;
+    g_obj_dt_set = 0;
     g_dt_rem = 0;
     g_tick_acc = 0;
     g_tick = 1;
@@ -885,6 +1719,32 @@ static void fps60_activate(void) {
 }
 
 PSX_MOD_CONSTRUCTOR(register_tenka_fps60) {
+    for (int i = 0; i < (int)(sizeof HOLD_SITES / sizeof HOLD_SITES[0]); i++)
+        (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", HOLD_SITES[i][0],
+                                                  HOLD_SITES[i][1], fps60_hold);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", GLOW_A,
+                                              GLOW_A_W, fps60_glow);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", GLOW_B,
+                                              GLOW_B_W, fps60_glow);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", STRIDE_A,
+                                              STRIDE_W, fps60_stride);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", STRIDE_B,
+                                              STRIDE_W, fps60_stride);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", TURN_ADD,
+                                              TURN_ADD_W, fps60_turn);
+    for (int i = 0; i < 3; i++)
+        (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", BACK_Z_SITES[i],
+                                                  BACK_Z_W, fps60_back);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", BACK_X,
+                                              BACK_X_W, fps60_back);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", LIGHTS_A,
+                                              LIGHTS_W, fps60_lights);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", LIGHTS_B,
+                                              LIGHTS_W, fps60_lights);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", EFFECT_FN,
+                                              EFFECT_FN_W, fps60_effect);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", EFFECT_END,
+                                              EFFECT_END_W, fps60_effect_end);
     (void)psx_mod_register_activation_plugin("tenka.fps60", fps60_activate);
     (void)psx_mod_register_instruction_plugin("tenka.fps60.vsync", VSYNC_FN,
                                               VSYNC_FN_W, fps60_vsync);
@@ -908,10 +1768,165 @@ PSX_MOD_CONSTRUCTOR(register_tenka_fps60) {
                                               RUN_TIMER_ADD_W, fps60_run_timer);
     (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", STAMINA_END,
                                               STAMINA_END_W, fps60_stamina_end);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", OBJ_UPDATE_TEST,
+                                              OBJ_UPDATE_TEST_W, fps60_object);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.logic", OBJ_UPDATE_END,
+                                              OBJ_UPDATE_END_W, fps60_objects_end);
     (void)psx_mod_register_instruction_plugin("tenka.fps60.dt", DT_ROUND_A,
                                               DT_ROUND_W, fps60_dt);
     (void)psx_mod_register_instruction_plugin("tenka.fps60.dt", DT_ROUND_B,
                                               DT_ROUND_W, fps60_dt);
+}
+
+/* ------------------------------------------------------------------ */
+/* CPU boost: a steady 30 fps in busy rooms. The game waits for two VBlanks
+ * per frame; when a frame's code needs longer than that on a 33.87 MHz CPU it
+ * drops to 20 fps. This charges each instruction 100/N of its guest time, so
+ * the emulated CPU runs at N% speed. VBlank, timers, sound and disc keep
+ * hardware rate, and the frame wait stays at two VBlanks: never above 30.
+ *
+ * The clock fraction is set here instead of through [timing]
+ * guest_cycle_scale, for two reasons. That one takes whole multiples only,
+ * and 2x costs the host far more than the 1.5x that is enough. It also puts
+ * its gate into save states, which once switched an overclock back on with
+ * the option off. Nothing here is saved.
+ *
+ * It applies only between gameplay frames: the CD driver hangs at boot with
+ * a faster clock, and other library waits count loop spins too. Any other
+ * VSync wait ends it, and so do BOOST_IDLE_VBLANKS without a gameplay frame
+ * (loading). */
+#define BOOST_IDLE_VBLANKS 12u
+
+extern uint32_t g_psx_gcs_recip_q16;   /* psx_cycles.h: 65536 = normal speed */
+extern uint32_t g_psx_gcs_frac;
+
+static uint32_t g_boost_percent = 100u;
+static uint32_t g_boost_idle;
+static int g_boost_on;
+
+static void boost_set(int on) {
+    uint32_t recip;
+    if (g_boost_percent <= 100u) on = 0;
+    recip = on ? 6553600u / g_boost_percent : 65536u;
+    if (g_boost_on == on && g_psx_gcs_recip_q16 == recip) return;
+    g_boost_on = on;
+    g_psx_gcs_recip_q16 = recip;
+    g_psx_gcs_frac = 0u;
+    psx_mod_counter_add(on ? "boost.on" : "boost.off", 1);
+}
+
+static void boost_vsync(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    /* 0 instead of 2: the 60 fps option rewrote this frame's wait. */
+    if (cpu->gpr[31] == VSYNC_RA_FRAME && (cpu->gpr[4] == 2u || cpu->gpr[4] == 0u) &&
+        psx_mod_read_word(DEMO_MODE) == 0u) {
+        g_boost_idle = 0u;
+        boost_set(1);
+    } else if ((int32_t)cpu->gpr[4] >= 0) {   /* VSync(-1) only reads the counter */
+        boost_set(0);
+    }
+}
+
+/* VSync gives up after a number of loop spins: allow more on a faster CPU. */
+static void boost_vwait(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (g_boost_on) cpu->gpr[5] *= (g_boost_percent + 99u) / 100u;
+}
+
+static void boost_vblank(void) {
+    if (g_boost_on && ++g_boost_idle > BOOST_IDLE_VBLANKS) boost_set(0);
+}
+
+static void boost_activate(void) {
+    char buf[16] = "";
+    uint32_t percent = 0u;
+    const char* c = buf;
+    psx_mod_current_option_value("speed", buf, sizeof buf);
+    for (; *c >= '0' && *c <= '9'; c++) percent = percent * 10u + (uint32_t)(*c - '0');
+    if (percent < 100u || percent > 400u) percent = 150u;
+    g_boost_percent = percent;
+    g_boost_idle = 0u;
+    g_boost_on = 0;
+    g_psx_gcs_recip_q16 = 65536u;
+    g_psx_gcs_frac = 0u;
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_boost) {
+    (void)psx_mod_register_activation_plugin("tenka.boost", boost_activate);
+    (void)psx_mod_register_vblank_plugin("tenka.boost.watch", boost_vblank);
+    (void)psx_mod_register_instruction_plugin("tenka.boost.vsync", VSYNC_FN,
+                                              VSYNC_FN_W, boost_vsync);
+    (void)psx_mod_register_instruction_plugin("tenka.boost.vsync", VWAIT_FN,
+                                              VWAIT_FN_W, boost_vwait);
+}
+
+/* The 60 fps option brings its own boost: a frame then has one VBlank instead
+ * of two. 400 and not 300: the wait-loop skip (game.toml idle_skip) needs the
+ * same cycle count on every pass, which 300 does not give. It wins over the
+ * 30 fps option when both are on. */
+#define FPS60_BOOST_PERCENT 400u
+
+static void fps60_boost_activate(void) {
+    boost_activate();
+    g_boost_percent = FPS60_BOOST_PERCENT;
+}
+static void fps60_boost_vsync(struct CPUState* cpu, uint32_t address) {
+    g_boost_percent = FPS60_BOOST_PERCENT;
+    boost_vsync(cpu, address);
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_fps60_boost) {
+    (void)psx_mod_register_activation_plugin("tenka.fps60.boost", fps60_boost_activate);
+    (void)psx_mod_register_vblank_plugin("tenka.fps60.boost.watch", boost_vblank);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.boost.vsync", VSYNC_FN,
+                                              VSYNC_FN_W, fps60_boost_vsync);
+    (void)psx_mod_register_instruction_plugin("tenka.fps60.boost.vsync", VWAIT_FN,
+                                              VWAIT_FN_W, boost_vwait);
+}
+
+/* ------------------------------------------------------------------ */
+/* Enemy attack sound. The spiked enemy swings in 18 steps, one per game
+ * frame, and its sound starts when its decision code finds the swing at step
+ * 10 with the player in reach. That code runs every 50 ms: on each frame when
+ * the game runs at 20 fps, but only on every other one at a steady 30, so it
+ * sees either the even or the odd steps, and whole fights stay silent. It
+ * calls 0x800A1958 right before the test (s0 = enemy). When step 10 was
+ * missed there, the swing is set from 11 back to 10: the sound plays and the
+ * swing takes one step more, which also puts the next one in line. The enemy
+ * code sits at a different place in each level, so it is recognised by the
+ * two instructions after the call. */
+#define REACH_FN         0x800A1958u
+#define REACH_FN_W       0x27BDFFC0u   /* addiu sp, sp, -0x40 */
+#define REACH_NEXT_1     0x86030084u   /* lh v1, 0x84(s0) */
+#define REACH_NEXT_2     0x3402000Au   /* ori v0, zero, 10 */
+#define SWING_STEP       0x84u
+static struct { uint32_t obj; int step; } g_swing[16];
+static unsigned g_swing_next;
+
+static void attack_sound(struct CPUState* cpu, uint32_t address) {
+    const uint32_t ra = cpu->gpr[31], obj = cpu->gpr[16];
+    int step, i;
+    (void)address;
+    if ((ra & 3u) || ra < 0x80010000u || ra > 0x801FFFF8u ||
+        (obj & 3u) || obj < 0x80010000u || obj > 0x801FFF00u) return;
+    if (psx_mod_read_word(ra) != REACH_NEXT_1 ||
+        psx_mod_read_word(ra + 4u) != REACH_NEXT_2) return;
+    step = (int16_t)psx_mod_read_half(obj + SWING_STEP);
+    for (i = 0; i < 16 && g_swing[i].obj != obj; i++) {}
+    if (i == 16) {
+        i = (int)(g_swing_next++ & 15u);
+        g_swing[i].obj = obj;
+    } else if (step == 11 && g_swing[i].step == 9) {
+        step = 10;
+        psx_mod_write_half(obj + SWING_STEP, 10u);
+        psx_mod_counter_add("attacksound.fixed", 1);
+    }
+    g_swing[i].step = step;
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_attack_sound) {
+    (void)psx_mod_register_instruction_plugin("tenka.attacksound", REACH_FN,
+                                              REACH_FN_W, attack_sound);
 }
 
 /* ------------------------------------------------------------------ */
@@ -936,6 +1951,146 @@ PSX_MOD_CONSTRUCTOR(register_tenka_no_aim_assist) {
                                               AIM_PULL_ADD_W, no_aim_assist);
 }
 
+/* ---- Missing walls and floors ----
+ * The level renderer cuts large or near polygons into pieces, mostly to hide
+ * the PS1's texture warping. The pieces live in fixed arrays (per frame 750 of
+ * the usual gouraud textured kind); once 726 are used, every further polygon
+ * that asks to be cut is skipped, which leaves black holes, typically in the
+ * room behind a door. When an array is half full, polygons that projected
+ * cleanly and fit the GPU's size limit are drawn whole instead: same list, same
+ * order, and perspective correction keeps the texture straight. Polygons that
+ * reach behind the camera are still cut.
+ * Loop A (0x8007A6B4) draws whole when depth v0 > s5, loop B (0x8007AC70) when
+ * area a0 <= v0; both have just projected the corners into the packet at s0.
+ * Loop A's cuts visibly bend the texture of slanted walls (TLC B, room 66: the
+ * lit wall beyond the corridor), so its polygons are always drawn whole. Loop B
+ * only when space runs out: always drawing those whole opens thin cracks next
+ * to walls that must be cut because they reach behind the camera. */
+#define WALLS_A_W      0x02A2102Au   /* slt v0, s5, v0 */
+#define WALLS_B_W      0x0044102Au   /* slt v0, v0, a0 */
+
+static int walls_can_draw_whole(uint32_t packet, uint32_t flag) {
+    const uint32_t code = psx_mod_read_byte(packet + 7u);
+    const uint32_t stride = 4u + ((code & 4u) ? 4u : 0u) + ((code & 0x10u) ? 4u : 0u);
+    const uint32_t corners = (code & 8u) ? 4u : 3u;
+    int x0 = 32767, x1 = -32768, y0 = 32767, y1 = -32768;
+    if (flag & 0x80000000u) return 0;   /* a corner is behind or beside the usable range */
+    for (uint32_t i = 0; i < corners; i++) {
+        const int x = (int16_t)psx_mod_read_half(packet + 8u + i * stride);
+        const int y = (int16_t)psx_mod_read_half(packet + 10u + i * stride);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    return x1 - x0 <= 1023 && y1 - y0 <= 511;
+}
+
+static int walls_mode(void) {   /* test switch: 0 off, 1 normal, 2 always, 3 only when half full */
+    static int mode = -1;
+    if (mode < 0) { const char* e = getenv("TENKA_WALLS"); mode = e && *e ? *e - '0' : 1; }
+    return mode;
+}
+
+static int walls_needed(int loop_a) {
+    if (walls_mode() == 0) return 0;
+    if (walls_mode() == 2 || (loop_a && walls_mode() == 1)) return 1;
+    return psx_mod_read_word(0x80063ECCu) >= 363u || psx_mod_read_word(0x8005D554u) >= 113u ||
+           psx_mod_read_word(0x80063EC8u) >= 38u || psx_mod_read_word(0x8005D550u) >= 13u;
+}
+
+static void walls_loop_a(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if ((int32_t)cpu->gpr[21] < (int32_t)cpu->gpr[2] || !walls_needed(1)) return;
+    if (!walls_can_draw_whole(cpu->gpr[16], psx_mod_read_word(cpu->gpr[29] + 0x2Cu))) return;
+    cpu->gpr[2] = 0x7FFFFFFFu;
+    psx_mod_counter_add("walls.whole_a", 1);
+}
+
+static void walls_loop_b(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if ((int32_t)cpu->gpr[4] <= (int32_t)cpu->gpr[2] || !walls_needed(0)) return;
+    if (!walls_can_draw_whole(cpu->gpr[16], psx_mod_read_word(cpu->gpr[29] + 0x38u))) return;
+    cpu->gpr[2] = 0x7FFFFFFFu;
+    psx_mod_counter_add("walls.whole_b", 1);
+}
+
+/* Rooms missing from the visibility lists. Every room has a hand-made list of
+ * the rooms that can be seen from it (48-byte records at *0x80052124: count at
+ * +4, list at +0x2C; entries: s16 room, s16 steps, s16, s16 boxes, then 16
+ * bytes per box). Some lists lack a room at the end of a long corridor, which
+ * shows as a black hole until the player walks one room further. Before the
+ * renderer (0x80078CF4) walks the list of the player's room, hand it a copy in
+ * free memory with the rooms its direct neighbours can see added. The game's
+ * own test of the boxes against the screen still drops what is not in view. */
+#define ROOMS_SITE     0x80079094u
+#define ROOMS_SITE_W   0xA7B60CD8u   /* sh s6, 0xCD8(sp): count in s6, list in s3 */
+#define ROOMS_TABLE    0x80052124u
+#define ROOMS_COPY     0x801F9000u   /* unused by the game, see LS_BASE */
+#define ROOMS_COPY_END 0x801FA000u
+#define ROOMS_MAX      40            /* the renderer's arrays hold 50 */
+
+static int rooms_ram(uint32_t a) { return a >= 0x80010000u && a < 0x801F8000u && !(a & 1u); }
+
+static uint32_t rooms_copy_entry(uint32_t to, uint32_t from, uint32_t steps, uint32_t boxes) {
+    for (uint32_t i = 0; i < 8u + 16u * boxes; i += 2u)
+        psx_mod_write_half(to + i, i == 2u ? (uint16_t)steps : psx_mod_read_half(from + i));
+    return to + 8u + 16u * boxes;
+}
+
+static void rooms_extend(struct CPUState* cpu, uint32_t address) {
+    const uint32_t table = psx_mod_read_word(ROOMS_TABLE), list = cpu->gpr[19];
+    const uint32_t own = (uint16_t)cpu->gpr[22];
+    const uint32_t here = psx_mod_read_word(cpu->gpr[29] + 0xA28u);   /* the player's room */
+    uint16_t have[ROOMS_MAX + 1];
+    uint32_t n = 0, to = ROOMS_COPY, at = list;
+    (void)address;
+    if (own == 0u || own > ROOMS_MAX || !rooms_ram(table) || !rooms_ram(list)) return;
+    for (uint32_t i = 0; i < own; i++) {
+        const uint32_t boxes = psx_mod_read_half(at + 6u);
+        if (boxes > 16u || to + 8u + 16u * boxes > ROOMS_COPY_END) return;
+        have[n++] = psx_mod_read_half(at);
+        to = rooms_copy_entry(to, at, psx_mod_read_half(at + 2u), boxes);
+        at += 8u + 16u * boxes;
+    }
+    at = list;
+    for (uint32_t i = 0; i < own; i++) {
+        const uint32_t next = table + 48u * psx_mod_read_half(at);
+        if (psx_mod_read_half(at + 2u) == 1u) {
+            const uint32_t count = psx_mod_read_half(next + 4u);
+            uint32_t e = psx_mod_read_word(next + 0x2Cu);
+            for (uint32_t j = 0; j < count && count <= ROOMS_MAX && rooms_ram(e); j++) {
+                const uint16_t room = psx_mod_read_half(e);
+                const uint32_t boxes = psx_mod_read_half(e + 6u);
+                uint32_t k = 0;
+                if (boxes > 16u) break;
+                while (k < n && have[k] != room) k++;
+                if (k == n && room != here && n < ROOMS_MAX && to + 8u + 16u * boxes <= ROOMS_COPY_END) {
+                    have[n++] = room;
+                    to = rooms_copy_entry(to, e, psx_mod_read_half(e + 2u) + 1u, boxes);
+                }
+                e += 8u + 16u * boxes;
+            }
+        }
+        at += 8u + 16u * psx_mod_read_half(at + 6u);
+    }
+    if (n == own) return;
+    cpu->gpr[19] = ROOMS_COPY;
+    cpu->gpr[22] = n;
+    psx_mod_counter_add("rooms.added", n - own);
+}
+
+PSX_MOD_CONSTRUCTOR(register_tenka_walls) {
+    static const uint32_t a[] = {0x8007A7E8u, 0x8007A864u, 0x8007A8E0u, 0x8007A95Cu, 0x8007A9F0u, 0x8007AA84u, 0x8007AB18u, 0x8007ABACu};
+    static const uint32_t b[] = {0x8007ADDCu, 0x8007AE90u, 0x8007AF44u, 0x8007AFF8u, 0x8007B0C4u, 0x8007B190u, 0x8007B25Cu, 0x8007B328u};
+    if (!getenv("TENKA_ROOMS_OFF"))   /* test switch */
+        (void)psx_mod_register_instruction_plugin("tenka.walls", ROOMS_SITE, ROOMS_SITE_W, rooms_extend);
+    for (unsigned i = 0; i < 8u; i++) {
+        (void)psx_mod_register_instruction_plugin("tenka.walls", a[i], WALLS_A_W, walls_loop_a);
+        (void)psx_mod_register_instruction_plugin("tenka.walls", b[i], WALLS_B_W, walls_loop_b);
+    }
+}
+
 /* Default keyboard and mouse map for player 1 (documented in README.md, keep
  * the two in sync). Used for a new keybinds.ini and by a reset. */
 void psx_title_keyboard_defaults(PsxPlayerBinds *k, PsxPlayerBinds *alt)
@@ -944,10 +2099,10 @@ void psx_title_keyboard_defaults(PsxPlayerBinds *k, PsxPlayerBinds *alt)
     *k = none;
     k->up       = SDL_SCANCODE_W;         alt->up     = SDL_SCANCODE_UP;
     k->down     = SDL_SCANCODE_S;         alt->down   = SDL_SCANCODE_DOWN;
-    k->l3       = SDL_SCANCODE_A;         /* strafe left  */
-    k->r3       = SDL_SCANCODE_D;         /* strafe right */
+    k->l3       = SDL_SCANCODE_A;         alt->l3     = SDL_SCANCODE_LEFT;  /* strafe left  */
+    k->r3       = SDL_SCANCODE_D;         alt->r3     = SDL_SCANCODE_RIGHT; /* strafe right */
     k->cross    = PSXKB_MOUSE_SC(1);      alt->cross  = SDL_SCANCODE_E;     /* fire */
-    k->triangle = SDL_SCANCODE_SPACE;     /* jump */
+    k->triangle = SDL_SCANCODE_SPACE;     alt->triangle = SDL_SCANCODE_ESCAPE; /* jump; back in menus */
     k->circle   = SDL_SCANCODE_LCTRL;     alt->circle = SDL_SCANCODE_C;     /* crouch */
     k->square   = SDL_SCANCODE_LSHIFT;    /* run */
     k->r1       = PSXKB_MOUSE_SC(3);      alt->r1     = SDL_SCANCODE_Q;     /* HUD, item panel */
@@ -955,4 +2110,15 @@ void psx_title_keyboard_defaults(PsxPlayerBinds *k, PsxPlayerBinds *alt)
     k->l2       = SDL_SCANCODE_PAGEDOWN;  /* look down */
     k->start    = SDL_SCANCODE_RETURN;
     k->select   = SDL_SCANCODE_TAB;
+}
+
+/* The 0.1.1 map: as above without Escape and the Left / Right arrows. */
+int psx_title_keyboard_superseded(const PsxPlayerBinds *k, const PsxPlayerBinds *alt)
+{
+    const PsxPlayerBinds none = {0};
+    PsxPlayerBinds now, old;
+    psx_title_keyboard_defaults(&now, (old = none, &old));
+    old.triangle = old.l3 = old.r3 = SDL_SCANCODE_UNKNOWN;
+    return memcmp(k, &now, sizeof now) == 0 &&
+           (memcmp(alt, &old, sizeof old) == 0 || memcmp(alt, &none, sizeof none) == 0);
 }

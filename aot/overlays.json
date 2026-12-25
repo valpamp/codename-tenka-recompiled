@@ -1,0 +1,528 @@
+{
+  "schema": "psxrecomp AOT methods v1",
+  "game_id": "SCUS-94409",
+  "disc_hashes": {
+    "sha1": "37948eee654902c5b6792c6ccc5f98de4b337333"
+  },
+  "expected_records": 32,
+  "strict_bounds": true,
+  "bios_resident": false,
+  "checks": [
+    {
+      "method": "words",
+      "file": "SCUS_944.09",
+      "base": "0x80010000",
+      "file_offset": 2048,
+      "values": {
+        "0x80018f58": "0x80036888",
+        "0x80018f5c": "0x800ce4dc"
+      }
+    }
+  ],
+  "images": [
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/TENKA.BIN"
+      ],
+      "load_addr": "0x80036888",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800c1d38",
+          "end": "0x80104618",
+          "sha256": "ff802eda161cf119b6fc6d4992c008c19f04042578e2a9a83448724bcb61511b",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/FRONT.BIN"
+      ],
+      "load_addr": "0x80036888",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x80044fac",
+          "end": "0x8007caa0",
+          "sha256": "e6ed45b832b50820ed783dfcaa68e0e174feb9f8b71148e7f731c5656af86bb4",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/LEGAL.BIN"
+      ],
+      "load_addr": "0x80036888",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x80037f64",
+          "end": "0x80064710",
+          "sha256": "68479a1855d1b58181d2aa4dda7ae908190669b138e30407a1756a1042de72ab",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/ANIM.BIN"
+      ],
+      "load_addr": "0x80036888",
+      "allow_missing": true
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/COLDA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d4ee8",
+          "end": "0x80187c88",
+          "sha256": "94db9b289a1d8bb9295129cd23722a9a9a6f36916151b94aefd5d29a6c7b1fb0",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/COLDB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d49b0",
+          "end": "0x8018c494",
+          "sha256": "d34caa9f6f4127365adbc59688fd14ba220baa21bcc3834834db05d0a0f2e505",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/CONA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d5728",
+          "end": "0x801671b0",
+          "sha256": "d669102d7cff7fa3a274182c3c9fb71ba00444f45994671b44d9d050e534ff80",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/CONB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d5b2c",
+          "end": "0x8016bd9c",
+          "sha256": "6e4ab28b24c385bf07967c1f83738c653693c898e27fcf72e99fe67aedf91534",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/CONC2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d1e9c",
+          "end": "0x800fd5ac",
+          "sha256": "323e9f003eb2e12e0c4397870bd1534fd722a89d43a36bf71178eaa06ff024be",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/HOTELA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d25f0",
+          "end": "0x801555fc",
+          "sha256": "9ad347437c7022d3b7b6f3c2a7025d5ca77f3e40850b2d3a7fbaf0f41ce45363",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/HOTELB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d2d0c",
+          "end": "0x80168170",
+          "sha256": "5583204f233a91c2e8c3a730cddaf1402099c16221c01d15eb9e14e4d5fa1008",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d0a4c",
+          "end": "0x8014861c",
+          "sha256": "553ae2421aaefff696805ac952b616cc7669c85485dbb1fc573f91632b7f9283",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERA2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d0b0c",
+          "end": "0x8014c178",
+          "sha256": "8695f111b3a08f7b0bb46ba475fe74652c9889b6d8fc8e5a26a07b2195077719",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3d8c",
+          "end": "0x801805d8",
+          "sha256": "5af5d053861fe775bff89535a24704bc821960339cd96f83f063b598c4e00c0b",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERB2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d396c",
+          "end": "0x801629cc",
+          "sha256": "c97c8893c77e68462f2772c2b29099dd6fd5a41fe353a33593b6007910ac86ef",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERC.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3b94",
+          "end": "0x801738b0",
+          "sha256": "d9d0e46558f6816538bd8e8117d87e91e704030071c75a4bf5f5c44823efcfa2",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/POWERC2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3b94",
+          "end": "0x8018b44c",
+          "sha256": "505ab57ef173d50807635c17f2ecc605b0bca0eebae7455c397db61080f7c928",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d6e98",
+          "end": "0x8016e6e8",
+          "sha256": "12df79c3924e17584e50c952d3b60153e13fdda0d1cfc00d9618be8ce6aad1d8",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDA2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d362c",
+          "end": "0x80167800",
+          "sha256": "9e395a3db446fa52baeef0170a1c189f3b45fbefe0dcb024a6776e756f390ea3",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3104",
+          "end": "0x8016beb4",
+          "sha256": "24651ac284a762e707156e6352a02f671b3c4625d05318ef61f30759ba04c5af",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDB2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3cb8",
+          "end": "0x8016b038",
+          "sha256": "b278c275f425e0cfac3988c28d9751d083fc99d1c2b7b9ad4fd6b5a6f1f6ec65",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDC.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3594",
+          "end": "0x80150fe0",
+          "sha256": "3764ad8734e31338fd45108ae1597bc024cbc37a3919fc8998d5e6c89dc4a17a",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/RNDC2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d4460",
+          "end": "0x8016109c",
+          "sha256": "b68d216106ea980a3c76fc5fb9157467f0844e86afe5b06e31a00a06b38ab943",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/SEWERA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3a0c",
+          "end": "0x801799c8",
+          "sha256": "37f41b2f7c5b1bf542a9bc06b99c12bfb32c2f98fdfe75d21e348e4038c7119c",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/SEWERA2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d5144",
+          "end": "0x80178ce0",
+          "sha256": "6dad8cde6dd6ff0aeea89661b1e37432665860ca87e545e4d2d8bf52aaa4ddeb",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/SEWERB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3c10",
+          "end": "0x8017d114",
+          "sha256": "9024216bc32f917b474674bc144268bf092d98c7f4d6c4276f7038c6c663415b",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/SEWERB2.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d4298",
+          "end": "0x8017dcac",
+          "sha256": "e1f23b65e9d5f15593e2f4024dec6578a470e5888c14c5cace75d2d21d9b9ae3",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/STA_A.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d48ec",
+          "end": "0x8017ab18",
+          "sha256": "79592b25438af21cd665c69723a501a93057968980794d00d566c36088acd791",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/STA_B.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d4880",
+          "end": "0x8017a534",
+          "sha256": "5a36351015585918f2a77a043bc12be020daa8061f9d321c367e5941f407fa16",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/STA_C.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d4688",
+          "end": "0x80181180",
+          "sha256": "d25f18b9b954d2ce398288331b3de7296c88dd5f1cfb72346cba1dd7c4f8642e",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/TLCA.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3094",
+          "end": "0x801692bc",
+          "sha256": "d576a8c3536fe2f20d330aa6bd4f6cc1c6631305ce927e2a3c274170b492ed67",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    },
+    {
+      "method": "fixed_address_files",
+      "files": [
+        "TENKA/TLCB.BIN"
+      ],
+      "load_addr": "0x800ce4dc",
+      "allow_missing": true,
+      "excluded_ranges": [
+        {
+          "start": "0x800d3734",
+          "end": "0x8017610c",
+          "sha256": "c0cec4d91c5db990948c5ff5c3f5891af3ebc60ec4a9d2b302515f26598cc489",
+          "reason": "Data after the last function return of the file"
+        }
+      ]
+    }
+  ]
+}

@@ -15,10 +15,26 @@ index 92d35e57..3f4cc50d 100644
  [[plugin]]
  feature = "playable-replays"
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 09f07129..d3736c06 100644
+index 09f07129..2f0f9f84 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
-@@ -1530,6 +1530,45 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
+@@ -1217,6 +1217,15 @@ int psx_mod_set_bezel_artwork(const char* path);
+ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
+                                   uint32_t release_frames);
+ 
++/*
++ * Title-owned loading window: while active, guest frames run unpaced and most
++ * presents are skipped, whatever the generic load detector thinks. Guest
++ * timing is untouched, and accelerated audio is dropped before host playback.
++ * Call it from a VBlank plugin with the state derived from guest memory, so
++ * that loading a save state cannot leave it on. Ignored in netplay.
++ */
++void psx_mod_set_loading_window(int active);
++
+ /*
+  * Select guest-visible CD timing for a game-owned loading feature. divisor
+  * divides the emulated sector delay, so it IS the speed multiplier: 1 is
+@@ -1530,6 +1539,45 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
   * clearing mouse motion and suspending output. Focus loss, host UI, disconnect,
   * native right-stick takeover and Escape still release. Never auto-acquires. */
  int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
@@ -64,11 +80,277 @@ index 09f07129..d3736c06 100644
  
  /*
   * Register a C plugin before main() on the compilers supported by the runtime.
+diff --git a/runtime/include/overlay_api.h b/runtime/include/overlay_api.h
+index 2fefef87..95180290 100644
+--- a/runtime/include/overlay_api.h
++++ b/runtime/include/overlay_api.h
+@@ -139,7 +139,7 @@
+  * branch-delay load before any interrupt/thread handoff can leave the shard. */
+ /* v42: the live direct-memory view appends the load-PC word, so DLL loads
+  * name their instruction in the main-RAM read watch (cpu_state.h). */
+-#define PSX_OVERLAY_ABI_VERSION 42
++#define PSX_OVERLAY_ABI_VERSION 43
+ 
+ /* Process-lifetime overlay candidate capacity.  Every accepted manifest F
+  * record consumes one slot, even when another DLL carries an identical
+@@ -427,6 +427,9 @@ typedef struct OverlayCallbacks {
+     uint64_t (*ld_delay_begin)(CPUState *, uint32_t, uint32_t);
+     void (*ld_delay_end)(CPUState *, uint64_t, uint32_t);
+     void (*native_instruction_count_add)(uint32_t count); /* ABI v41, host-only */
++    /* I-cache tags (psx_icache.h g_psx_icache_tv), read-only: a tag hit costs
++     * nothing, so a shard tests it inline and calls icache_fetch on a miss. */
++    const uint32_t *icache_tags;                          /* ABI v43 */
+ } OverlayCallbacks;
+ 
+ #ifdef __cplusplus
+diff --git a/runtime/include/overlay_dispatch_preamble.c.inc b/runtime/include/overlay_dispatch_preamble.c.inc
+index 6268f68a..df3f0bb0 100644
+--- a/runtime/include/overlay_dispatch_preamble.c.inc
++++ b/runtime/include/overlay_dispatch_preamble.c.inc
+@@ -49,8 +49,18 @@ PSX_OVERLAY_EXPORT int overlay_abi(void) {
+     return PSX_OVERLAY_ABI_VERSION | (PSX_OVERLAY_FLAVOR << 16);
+ }
+ 
++static const uint32_t s_icache_no_tags[1024];   /* 0 never matches a fetch */
++const uint32_t *g_psx_overlay_icache_tags = s_icache_no_tags;
++#if defined(PGXP_INLINE_HOOKS)
++PGXPInline *g_pgxp_inl;   /* set by overlay_init: ABI v43 hosts always have it */
++#endif
++
+ PSX_OVERLAY_EXPORT void overlay_init(const OverlayCallbacks *cbs) {
+     g_cbs = *cbs;
++    if (g_cbs.icache_tags) g_psx_overlay_icache_tags = g_cbs.icache_tags;
++#if defined(PGXP_INLINE_HOOKS)
++    if (g_cbs.pgxp && g_cbs.pgxp->inl) g_pgxp_inl = g_cbs.pgxp->inl;
++#endif
+     g_psx_overlay_memory_view=g_cbs.direct_memory &&
+         g_cbs.direct_memory->bytes==sizeof(PSXDirectMemoryView)?g_cbs.direct_memory:NULL;
+     g_psx_overlay_observation_view = g_cbs.observation_time &&
+@@ -181,7 +191,7 @@ uint32_t psx_cyc_lwc2_read(CPUState *cpu, uint32_t addr) {
+     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_word,psx_read_word,0u,4u);
+     return cpu->read_word(addr);
+ }
+-void psx_icache_fetch(CPUState *cpu, uint32_t addr) {
++void (psx_icache_fetch)(CPUState *cpu, uint32_t addr) {
+     overlay_flush_cycles();
+     if (g_cbs.icache_fetch) g_cbs.icache_fetch(cpu, addr);
+ }
+diff --git a/runtime/include/pgxp_hooks.h b/runtime/include/pgxp_hooks.h
+index 0d0a6138..94e9a51a 100644
+--- a/runtime/include/pgxp_hooks.h
++++ b/runtime/include/pgxp_hooks.h
+@@ -137,9 +137,175 @@ typedef struct PGXPHooks {
+     void (*alu)   (struct CPUState *cpu, uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
+     void (*muldiv)(struct CPUState *cpu, uint32_t instr, uint32_t hi, uint32_t lo, uint32_t s1, uint32_t s2);
+     void (*cop2)  (struct CPUState *cpu, uint32_t instr, uint32_t value, uint32_t addr);
++    struct PGXPInline *inl;  /* ABI v43: lets a shard skip calls, see below */
+ } PGXPHooks;
+ 
+-#if defined(PSX_PGXP) && PSX_PGXP
++/* Most hooks see no tracked value at all, and their outcome is then a plain
++ * reset. Generated code settles those cases inline with these masks and calls
++ * the engine only for the rest; the result is the same as calling every hook.
++ *
++ *   known        bit r: register r carries no shadow (bit 0 is always set)
++ *   pending      bit r: ... and the engine has not reset its slot yet
++ *   iknown       bit r: register r holds the whole number val[r] and its shadow
++ *                adds nothing to it: which parts count as tracked is in form[r]
++ *                (PGXP_FORM_*). Never set together with `known`.
++ *   ipend        bit r: ... and the engine has not written its slot yet
++ *   live         one bit per word of the low 2 MiB of RAM, then the
++ *                scratchpad: the word may carry a shadow. */
++#define PGXP_INLINE_RAM_WORDS 0x80000u
++#define PGXP_FORM_X 1u   /* low half  */
++#define PGXP_FORM_Y 2u   /* high half */
++#define PGXP_FORM_S 4u   /* scalar    */
++#define PGXP_KIND_OP     64u
++#define PGXP_KIND_SLL16  80u
++#define PGXP_KIND_SRL16  81u
++#define PGXP_KIND_SRA16  82u
++#define PGXP_KIND_COUNT  83u
++typedef struct PGXPInline {
++    uint32_t known, pending, iknown, ipend;
++    uint32_t val[32];
++    uint8_t  form[32];
++    uint8_t  live[(PGXP_INLINE_RAM_WORDS + 0x100u) >> 3];
++    /* The hooks again, one entry per instruction kind, so that a literal
++     * instruction word picks its body at compile time: ALU by funct (SPECIAL)
++     * or PGXP_KIND_OP + opcode, shifts by exactly 16 apart; loads and stores
++     * by opcode. The bodies are the ones of the generic hooks. */
++    void (*alu[PGXP_KIND_COUNT])(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
++    void (*mem[64])(uint32_t instr, uint32_t addr, uint32_t value);
++} PGXPInline;
++
++#if defined(PSX_PGXP) && PSX_PGXP && (defined(__GNUC__) || defined(__clang__))
++#define PGXP_INLINE_HOOKS 1
++#define PGXP_AINLINE static inline __attribute__((always_inline))
++extern PGXPInline *g_pgxp_inl;
++
++/* Coordinates only: follow projected vertices while the game copies, offsets,
++ * masks and stores them, and let every other calculation end the tracking of
++ * its result. This is what the engine does with cpu_mode off, settled here
++ * without a call; a register or word that holds no vertex half is never
++ * recorded. 0 keeps the full calculation tracking. */
++#if !defined(PGXP_COORDS_ONLY)
++#define PGXP_COORDS_ONLY 1
++#endif
++
++PGXP_AINLINE void pgxp_inl_plain(uint32_t r) {
++    PGXPInline *f = g_pgxp_inl;
++    const uint32_t bit = UINT32_C(1) << r;
++    if (r == 0u) return;
++    f->known |= bit; f->pending |= bit; f->iknown &= ~bit; f->ipend &= ~bit;
++}
++PGXP_AINLINE int pgxp_inl_known(uint32_t regs) { return (~g_pgxp_inl->known & regs) == 0u; }
++/* 1 when the word is certain to carry no shadow. */
++PGXP_AINLINE int pgxp_inl_dead_word(uint32_t addr) {
++    const uint32_t m = addr & 0x1FFFFFFFu;
++    uint32_t w;
++    if (m < PGXP_INLINE_RAM_WORDS * 4u) w = m >> 2;
++    else if ((m & 0xFFFFFC00u) == 0x1F800000u) w = PGXP_INLINE_RAM_WORDS + ((m & 0x3FCu) >> 2);
++    else return 0;
++    return !((g_pgxp_inl->live[w >> 3] >> (w & 7u)) & 1u);
++}
++
++/* `instr` is a literal at every emit site, so the decode folds away. */
++PGXP_AINLINE void pgxp_inl_alu(struct CPUState *cpu, uint32_t instr, uint32_t result,
++                               uint32_t s1, uint32_t s2) {
++    const uint32_t op = instr >> 26, funct = instr & 63u;
++    const uint32_t rs = (instr >> 21) & 31u, rt = (instr >> 16) & 31u, rd = (instr >> 11) & 31u;
++    const uint32_t brs = UINT32_C(1) << rs, brt = UINT32_C(1) << rt;
++    const int whole = (result & 0xFFFFu) != 0u && (result >> 16) != 0u;
++#if PGXP_COORDS_ONLY
++    if (op == 0u) {
++        const int move = funct == 0x25u ? 1 /* bitwise merges and moves */
++                       : (funct >= 0x24u && funct <= 0x27u) ? 1
++                       : (funct == 0x20u || funct == 0x21u) ? (rs == 0u || rt == 0u)
++                       : (funct == 0x22u || funct == 0x23u) ? rt == 0u : 0;
++        if (funct == 0x11u || funct == 0x13u) return;   /* HI/LO carry nothing */
++        if (!move || pgxp_inl_known(brs | brt)) { pgxp_inl_plain(rd); return; }
++    } else {
++        const int keep = op == 0x08u || op == 0x09u || (op >= 0x0Cu && op <= 0x0Eu);
++        if (!keep || pgxp_inl_known(brs)) { pgxp_inl_plain(rt); return; }
++    }
++#endif
++    if (op == 0u) {
++        switch (funct) {
++        case 0x00: case 0x02: case 0x03:
++            if (((instr >> 6) & 31u) != 16u && pgxp_inl_known(brt)) { pgxp_inl_plain(rd); return; }
++            break;
++        case 0x04: case 0x06: case 0x07:
++            if ((s2 & 31u) != 16u && pgxp_inl_known(brt)) { pgxp_inl_plain(rd); return; }
++            break;
++        case 0x20: case 0x21: case 0x22: case 0x23:
++            if (pgxp_inl_known(brs | brt)) { pgxp_inl_plain(rd); return; }
++            break;
++        case 0x24: case 0x25: case 0x26: case 0x27:
++            if (((funct == 0x25u && (rs == 0u || rt == 0u)) || whole) &&
++                pgxp_inl_known(brs | brt)) { pgxp_inl_plain(rd); return; }
++            break;
++        case 0x2A: case 0x2B:
++            pgxp_inl_plain(rd); return;
++        default: break;
++        }
++    } else switch (op) {
++        case 0x08: case 0x09:
++            if (pgxp_inl_known(brs)) { pgxp_inl_plain(rt); return; }
++            break;
++        case 0x0A: case 0x0B:
++            pgxp_inl_plain(rt); return;
++        case 0x0C: case 0x0E:
++            if (whole && pgxp_inl_known(brs)) { pgxp_inl_plain(rt); return; }
++            break;
++        case 0x0D:
++            if (whole && (s1 & 0xFFFFu) != 0u && pgxp_inl_known(brs)) { pgxp_inl_plain(rt); return; }
++            break;
++        case 0x0F:
++            if (rt != 0u) {
++                PGXPInline *f = g_pgxp_inl;
++                f->known &= ~brt; f->pending &= ~brt; f->iknown |= brt; f->ipend |= brt;
++                f->val[rt] = result; f->form[rt] = PGXP_FORM_X | PGXP_FORM_Y;
++            }
++            return;
++        default: break;
++    }
++    (void)cpu;
++    if (op == 0u && ((instr >> 6) & 31u) == 16u && (funct == 0x00u || funct == 0x02u || funct == 0x03u))
++        g_pgxp_inl->alu[funct == 0x00u ? PGXP_KIND_SLL16 : funct == 0x02u ? PGXP_KIND_SRL16
++                                                                         : PGXP_KIND_SRA16](instr, result, s1, s2);
++    else if (op < 16u)
++        g_pgxp_inl->alu[op == 0u ? funct : PGXP_KIND_OP + op](instr, result, s1, s2);
++    else
++        psx_pgxp_alu(cpu, instr, result, s1, s2);
++}
++PGXP_AINLINE void pgxp_inl_load(struct CPUState *cpu, uint32_t instr, uint32_t addr,
++                                uint32_t value) {
++    const uint32_t op = instr >> 26, rt = (instr >> 16) & 31u;
++    if (op == 0x20u || op == 0x24u ||
++        ((op == 0x23u || (PGXP_COORDS_ONLY && (op == 0x21u || op == 0x25u))) &&
++         pgxp_inl_dead_word(addr))) {
++        pgxp_inl_plain(rt);
++        return;
++    }
++    (void)cpu;
++    g_pgxp_inl->mem[op](instr, addr, value);
++}
++PGXP_AINLINE void pgxp_inl_store(struct CPUState *cpu, uint32_t instr, uint32_t addr,
++                                 uint32_t value) {
++    const uint32_t op = instr >> 26, rt = (instr >> 16) & 31u;
++    if ((op == 0x28u || pgxp_inl_known(UINT32_C(1) << rt)) && pgxp_inl_dead_word(addr)) return;
++    (void)cpu;
++    g_pgxp_inl->mem[op](instr, addr, value);
++}
++#endif
++
++#if defined(PGXP_INLINE_HOOKS)
++#define PGXP_LOAD(instr, addr, val)              pgxp_inl_load(cpu, (instr), (addr), (val))
++#define PGXP_STORE(instr, addr, val)             pgxp_inl_store(cpu, (instr), (addr), (val))
++#define PGXP_ALU(instr, res, s1, s2)             pgxp_inl_alu(cpu, (instr), (res), (s1), (s2))
++#if PGXP_COORDS_ONLY
++#define PGXP_MULDIV(instr, hi, lo, s1, s2)       ((void)(instr), (void)(hi), (void)(lo), (void)(s1), (void)(s2))
++#else
++#define PGXP_MULDIV(instr, hi, lo, s1, s2)       psx_pgxp_muldiv(cpu, (instr), (hi), (lo), (s1), (s2))
++#endif
++#define PGXP_COP2(instr, val, addr)              psx_pgxp_cop2(cpu, (instr), (val), (addr))
++#elif defined(PSX_PGXP) && PSX_PGXP
+ #define PGXP_LOAD(instr, addr, val)              psx_pgxp_load(cpu, (instr), (addr), (val))
+ #define PGXP_STORE(instr, addr, val)             psx_pgxp_store(cpu, (instr), (addr), (val))
+ #define PGXP_ALU(instr, res, s1, s2)             psx_pgxp_alu(cpu, (instr), (res), (s1), (s2))
+diff --git a/runtime/include/psx_cyc.h b/runtime/include/psx_cyc.h
+index e183aa10..0780274c 100644
+--- a/runtime/include/psx_cyc.h
++++ b/runtime/include/psx_cyc.h
+@@ -94,7 +94,12 @@ static inline void psx_cyc_local_cleanup(uint32_t **guard) {
+ static inline void psx_cyc_charge(uint32_t cycles) {
+     if (cycles == 0u) return;
+ #if defined(PSX_OVERLAY_DLL_BUILD)
+-    psx_cpu_charge(cycles);
++    /* psx_cpu_charge of the preamble, in place: a shard is compiled in several
++     * units, so the call would cross one for every instruction. */
++    extern uint32_t *g_psx_overlay_pending_cycles_p;
++    uint32_t *const pending = g_psx_overlay_pending_cycles_p;
++    if (cycles <= UINT32_MAX - *pending) *pending += cycles;
++    else psx_cpu_charge(cycles);
+ #else
+     /* [timing] guest_cycle_scale: a scaled charge is the CPU charge itself
+      * (the one place CPU work is scaled); the batch below is the scale-1
+@@ -283,6 +288,11 @@ uint16_t psx_cyc_load_half_slow(CPUState* cpu, uint32_t addr, uint32_t rt, uint3
+  * runtime timing and memory state. Normal generated code keeps the main-RAM
+  * fast path inline. */
+ #if defined(PSX_OVERLAY_DLL_BUILD)
++/* A tag hit is free and changes nothing: only a miss needs the host. */
++extern const uint32_t *g_psx_overlay_icache_tags;
++#define psx_icache_fetch(cpu, addr) \
++    ((void)(g_psx_overlay_icache_tags[((addr) & 0xFFCu) >> 2] == (uint32_t)(addr) || \
++            ((psx_icache_fetch)((cpu), (addr)), 0)))
+ uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
+                            uint32_t rt, uint32_t reg_mask);
+ uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
 diff --git a/runtime/include/psx_keybinds.h b/runtime/include/psx_keybinds.h
-index 2ad710f5..ed71167f 100644
+index 2ad710f5..c212563f 100644
 --- a/runtime/include/psx_keybinds.h
 +++ b/runtime/include/psx_keybinds.h
-@@ -72,6 +72,14 @@ typedef struct {
+@@ -72,6 +72,18 @@ typedef struct {
   * directory or ends in a path separator). Executable names need no extension. */
  void psx_keybinds_init(const char *exe_path);
  
@@ -79,6 +361,10 @@ index 2ad710f5..ed71167f 100644
 + * is still exactly the framework map was never customised, so psx_keybinds_init
 + * moves it to the title map; any other file is left alone. */
 +void psx_title_keyboard_defaults(PsxPlayerBinds *primary, PsxPlayerBinds *alternate);
++/* Nonzero if this player 1 map is one an earlier version of the title wrote (or
++ * the launcher's Reset, which drops the alternates) and nobody changed: it is
++ * then moved to the current title map too. */
++int psx_title_keyboard_superseded(const PsxPlayerBinds *primary, const PsxPlayerBinds *alternate);
 +
  /* Read-only view of the current bindings. */
  const PsxKeyBinds *psx_keybinds_get(void);
@@ -138,7 +424,7 @@ index 44e37658..5093e0d8 100644
      const uint32_t new_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
      if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
 diff --git a/runtime/src/local_mouse_policy.cpp b/runtime/src/local_mouse_policy.cpp
-index 69ca34f4..1fd45bdc 100644
+index 69ca34f4..f36e4757 100644
 --- a/runtime/src/local_mouse_policy.cpp
 +++ b/runtime/src/local_mouse_policy.cpp
 @@ -24,6 +24,7 @@ void LocalMousePolicy::clear() {
@@ -191,6 +477,37 @@ index 69ca34f4..1fd45bdc 100644
      if (host.hold_conflict && !conflict_noticed_) {
          backend_.notice(backend_.context, "Mouse hold disabled: control is bound to P1");
          conflict_noticed_ = true;
+@@ -186,9 +215,14 @@ bool LocalMousePolicy::control(uint64_t t, uint64_t now, MouseControl control,
+             }
+         }
+     }
+-    if (down && control == MouseControl::Escape && captured_) {
++    if (down && control == MouseControl::Escape) {
++        // With capture kept across transitions, Escape outside play belongs to
++        // the game's menus. A press held from there into play releases nothing.
++        if (transitions_ && (repeat || !allowed())) return false;
++        // In play it only ever releases the mouse, also when already released.
++        if (!captured_ && !(auto_ && allowed())) return false;
+         backend_.suppress(backend_.context, control);
+-        reset();
++        if (captured_) reset();
+         return true;
+     }
+     return false;
+@@ -226,6 +260,13 @@ void LocalMousePolicy::sample(uint64_t now, uint8_t& rx, uint8_t& ry) {
+     if (out.override_right) { rx = uint8_t(out.rx); ry = uint8_t(out.ry); }
+ }
+ bool LocalMousePolicy::wheel(uint64_t t, uint64_t now, double dx, double dy) {
++    // With capture kept across transitions, the wheel also reaches the policy
++    // in the game's own menus, captured or not. It is not consumed there.
++    if (transitions_ && !allowed()) {
++        if (capture_allowed() && std::isfinite(dy) && std::abs(dy) <= 1e6 && dy != 0)
++            dispatch(PSX_MOD_MOUSE_WHEEL, t, 0, dy);
++        return false;
++    }
+     if (!captured_ || !allowed() || !std::isfinite(dx) || !std::isfinite(dy) ||
+         std::abs(dx) > 1e6 || std::abs(dy) > 1e6 ||
+         (dx == 0 && dy == 0) || !valid_time(t, now)) return false;
 diff --git a/runtime/src/local_mouse_policy.h b/runtime/src/local_mouse_policy.h
 index 60e7a36c..8cc7d8a2 100644
 --- a/runtime/src/local_mouse_policy.h
@@ -226,7 +543,7 @@ index efbde12c..6b48e87d 100644
      return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
  }
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index eaf7625c..2e1eec18 100644
+index eaf7625c..671280b1 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
@@ -238,7 +555,167 @@ index eaf7625c..2e1eec18 100644
  static std::string s_fps_base_title;
  static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
  static FramePacer s_frame_pacer = { 0 };
-@@ -11311,6 +11313,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -1703,6 +1705,7 @@ static uint32_t      g_mod_native_vblank_fps = 0;
+ /* Activation-time request. -1 means no enabled mod owns load acceleration. */
+ static int           g_mod_load_wall_multiplier = -1;
+ static int           g_mod_load_release_frames = -1;
++static int           g_mod_loading_window = 0;
+ static int           g_mod_disc_speed_divisor = -1;
+ static int           g_mod_disc_instant_rate = -1;
+ 
+@@ -2102,6 +2105,10 @@ extern "C" int psx_mod_set_load_acceleration(
+     return 1;
+ }
+ 
++extern "C" void psx_mod_set_loading_window(int active) {
++    g_mod_loading_window = active ? 1 : 0;
++}
++
+ extern "C" int psx_mod_set_disc_speed(
+     uint32_t divisor, uint32_t instant_max_per_frame) {
+     /* Any positive divisor is arithmetically safe: cdrom.c divides the sector
+@@ -4999,6 +5006,7 @@ struct RuntimePerfSnapshot {
+ struct RuntimePerfState {
+     bool initialized = false;
+     bool enabled = false;
++    bool report = false;   /* PSX_RUNTIME_PERF_DIAG's own console lines */
+     uint32_t interval_ms = 5000;
+     uint64_t frequency = 0;
+     uint64_t last_frame_exit_counter = 0;
+@@ -5146,15 +5154,115 @@ static void live_commands_tick() {
+     psx_live_poll((uint64_t)SDL_GetTicks());
+ }
+ 
++/* PSX_FRAME_LOG=<directory>: one CSV row per emulated VBlank, written to
++ * <directory>/frames-<local time>.csv. Works in release builds. All times are
++ * for the VBlank that just ended: guest_ms is host time spent emulating,
++ * present_ms drawing and showing the picture, pacer_ms waiting for the next
++ * VBlank. flips counts display-buffer changes: the title's own frames.
++ * PSX_FRAME_LOG_WORDS adds guest words: a comma list of hex addresses, where
++ * A+B means offset B from the pointer stored at A. */
++static FILE *s_frame_log = nullptr;
++extern "C" uint8_t *memory_get_ram_ptr(void);
++struct FrameLogWord { uint32_t address = 0, offset = 0; bool pointer = false; };
++static std::vector<FrameLogWord> s_frame_log_words;
++
++static uint32_t frame_log_word(const FrameLogWord &word) {
++    const uint8_t *ram = memory_get_ram_ptr();
++    uint32_t address = word.address, value = 0;
++    if (!ram) return 0;
++    std::memcpy(&value, ram + (address & 0x1FFFFCu), 4);
++    if (!word.pointer) return value;
++    if ((value >> 24) != 0x80u) return 0; /* not a RAM pointer: nothing loaded */
++    address = value + word.offset;
++    std::memcpy(&value, ram + (address & 0x1FFFFCu), 4);
++    return value;
++}
++
++static bool frame_log_open() {
++    const char *dir = std::getenv("PSX_FRAME_LOG");
++    if (!dir || !dir[0]) return false;
++    std::error_code ec;
++    std::filesystem::create_directories(dir, ec);
++    const std::time_t now = std::time(nullptr);
++    char name[64];
++    std::strftime(name, sizeof name, "frames-%Y%m%d-%H%M%S.csv", std::localtime(&now));
++    const std::string path = (std::filesystem::path(dir) / name).string();
++    s_frame_log = std::fopen(path.c_str(), "w");
++    if (!s_frame_log) {
++        std::fprintf(stderr, "psxrecomp: cannot write the frame log '%s'\n", path.c_str());
++        return false;
++    }
++    std::setvbuf(s_frame_log, nullptr, _IOFBF, 1u << 16);
++    std::fprintf(s_frame_log, "unix_ms,vblank,flips,period_ms,guest_ms,present_ms,"
++                              "pacer_ms,interp_insns,overlay_native,overlay_interp,"
++                              "overlay_loads,underruns");
++    if (const char *list = std::getenv("PSX_FRAME_LOG_WORDS")) {
++        while (*list) {
++            char *tail = nullptr;
++            FrameLogWord word;
++            word.address = (uint32_t)std::strtoul(list, &tail, 16);
++            if (tail == list) break;
++            std::fprintf(s_frame_log, ",w%08x", word.address);
++            if (*tail == '+') {
++                list = tail + 1;
++                word.offset = (uint32_t)std::strtoul(list, &tail, 16);
++                word.pointer = true;
++                std::fprintf(s_frame_log, "+%x", word.offset);
++            }
++            s_frame_log_words.push_back(word);
++            list = *tail == ',' ? tail + 1 : tail;
++        }
++    }
++    std::fputc('\n', s_frame_log);
++    return true;
++}
++
++static void frame_log_tick(uint64_t now) {
++    if (!s_frame_log) return;
++    static uint64_t last[10];
++    static bool have_last = false;
++    uint32_t loads = 0;
++    uint64_t native = 0, interp = 0, underruns = 0, overflows = 0;
++    overlay_loader_get_counters(&loads, nullptr, nullptr, &native, &interp, nullptr,
++                                nullptr, nullptr, nullptr, nullptr, nullptr);
++    double fill = 0, target = 0, correction = 0;
++    int legacy = 0, rate = 0;
++    psx_audio_out_stats(&fill, &target, &underruns, &overflows, &correction, &legacy, &rate);
++    const uint64_t current[10] = {now, g_runtime_perf.guest_work_ticks,
++        g_runtime_perf.canonical_ticks, g_runtime_perf.pacer_ticks,
++        gpu_display_flip_count(), g_dirty_ram_insns_run, native, interp, loads, underruns};
++    if (have_last) {
++        const double ms = 1000.0 / (double)g_runtime_perf.frequency;
++        unsigned long long d[10];
++        for (int i = 0; i < 10; ++i)
++            d[i] = current[i] >= last[i] ? (unsigned long long)(current[i] - last[i]) : 0;
++        const long long wall = std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::system_clock::now().time_since_epoch()).count();
++        std::fprintf(s_frame_log, "%lld,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu",
++            wall, (unsigned long long)s_frame_count, d[4], d[0] * ms, d[1] * ms, d[2] * ms,
++            d[3] * ms, d[5], d[6], d[7], d[8], d[9]);
++        for (const FrameLogWord &word : s_frame_log_words)
++            std::fprintf(s_frame_log, ",%u", frame_log_word(word));
++        std::fputc('\n', s_frame_log);
++        static unsigned rows = 0;
++        if (++rows % 120 == 0) std::fflush(s_frame_log); /* a crash loses two seconds at most */
++    }
++    std::memcpy(last, current, sizeof last);
++    have_last = true;
++}
++
+ static void runtime_perf_init() {
+     if (g_runtime_perf.initialized) return;
+     g_runtime_perf.initialized = true;
+     const char *enabled = std::getenv("PSX_RUNTIME_PERF_DIAG");
+     g_runtime_perf.enabled = enabled && enabled[0] && enabled[0] != '0';
++    g_runtime_perf.report = g_runtime_perf.enabled;
++    if (frame_log_open()) g_runtime_perf.enabled = true;
+     if (!g_runtime_perf.enabled) return;
+ 
+     g_runtime_perf.frequency = SDL_GetPerformanceFrequency();
+     if (!g_runtime_perf.frequency) g_runtime_perf.frequency = 1;
++    if (!g_runtime_perf.report) return;
+     if (const char *interval = std::getenv("PSX_RUNTIME_PERF_DIAG_MS")) {
+         char *tail = nullptr;
+         long requested = std::strtol(interval, &tail, 10);
+@@ -5674,6 +5782,7 @@ static void runtime_perf_frame_begin() {
+         g_runtime_perf.guest_work_ticks +=
+             now - g_runtime_perf.last_frame_exit_counter;
+     }
++    frame_log_tick(now);
+     runtime_perf_bench_tick(now);
+ }
+ 
+@@ -5922,7 +6031,7 @@ static void runtime_perf_diag_tick() {
+     static uint64_t last_spu = 0, last_underruns = 0, last_overflows = 0;
+     static uint64_t last_up[6] = {0};
+     static uint64_t last_overlay_load_us = 0;
+-    if (!g_runtime_perf.enabled) return;
++    if (!g_runtime_perf.report) return;
+ 
+     uint64_t now = SDL_GetPerformanceCounter();
+     const uint64_t interval_ticks =
+@@ -11311,6 +11420,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          if (!s_fps_last_time) {
              s_fps_last_time = now;
              s_fps_last_frame = s_frame_count;
@@ -246,7 +723,7 @@ index eaf7625c..2e1eec18 100644
              if (sdl_window && s_fps_base_title.empty()) {
                  const char *title = SDL_GetWindowTitle(sdl_window);
                  if (title) s_fps_base_title = title;
-@@ -11319,6 +11322,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11319,6 +11429,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
              const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
              const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
              const double speed = fps / guest_video_standard_hz();
@@ -257,7 +734,7 @@ index eaf7625c..2e1eec18 100644
              double display_fps = 0.0;
              if (g_frame_interpolation && g_gl_active) {
                  display_fps = g_frame_interpolation_fps > 0
-@@ -11332,8 +11339,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11332,8 +11446,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                               "%s  [Game %.0f fps %.2fx | Display %.0f fps]",
                               s_fps_base_title.c_str(), fps, speed, display_fps);
                  } else {
@@ -268,7 +745,7 @@ index eaf7625c..2e1eec18 100644
                  }
                  {
                      PsxPresentCadence cadence{};
-@@ -11352,6 +11359,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11352,6 +11466,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                      snprintf(osd, sizeof(osd),
                               "Game %.0f FPS  %.2fx | Display %.0f FPS",
                               fps, speed, display_fps);
@@ -278,7 +755,34 @@ index eaf7625c..2e1eec18 100644
                  } else {
                      snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
                               fps, speed);
-@@ -22195,6 +22205,11 @@ int main(int argc, char** argv) {
+@@ -11593,6 +11710,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+      * old fast_boot snapshot restore; all guest timing is authentic. */
+     if (psx_bios_hle_boot_turbo_active())
+         turbo_loads_active = 1;
++    /* A title mod knows its loading screens exactly (psx_mod_set_loading_window). */
++    const int mod_loading_window = g_mod_loading_window && !psx_netplay_active() &&
++                                   !psx_selfcheck_resim_active();
++    if (mod_loading_window)
++        turbo_loads_active = 1;
++    /* The window's skipped waits leave the pacer's deadline in the past; without
++     * a fresh anchor the first frames after it would rush to catch up. */
++    static int s_was_loading_window = 0;
++    if (s_was_loading_window && !mod_loading_window)
++        s_frame_pacer.next_deadline = 0;
++    s_was_loading_window = mod_loading_window;
+     probe_turbo = turbo_loads_active;
+     turbo_loads_set_engaged(turbo_loads_active);
+ 
+@@ -11680,7 +11808,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+         const int accelerated_audio_sink = psx_bios_hle_boot_turbo_active() ||
+             (psx_audio_sync_enabled() && manual_turbo_requested &&
+              manual_fast_forward_multiplier() != 1.0) ||
+-            (turbo_loads_active && g_turbo_audio_sink_enabled);
++            (turbo_loads_active && (g_turbo_audio_sink_enabled || mod_loading_window));
+         const int catchup_audio_sink = sdl_audio_catchup_sink(
+             accelerated_audio_sink || fmv_skip_active);
+         sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
+@@ -22195,6 +22323,11 @@ int main(int argc, char** argv) {
              std::string assets_dir_str = exe_dir_from_argv(argv[0]).string();
              /* Same keybinds.ini / config.ini the runtime reads — never cwd. */
              ae_rui_set_sidecar_paths(argv[0]);
@@ -290,11 +794,349 @@ index eaf7625c..2e1eec18 100644
              /* A CLI --disc must seed the launcher's initial disc. Without this,
               * the override suppresses the remembered settings/disc.cfg pick (the
               * has_disc_path gate above) while contributing nothing itself, so the
+@@ -22987,6 +23120,7 @@ int main(int argc, char** argv) {
+             policy = ModControllerPresentationPolicy{};
+         g_mod_load_wall_multiplier = -1;
+         g_mod_load_release_frames = -1;
++        g_mod_loading_window = 0;
+         g_mod_disc_speed_divisor = -1;
+         g_mod_disc_instant_rate = -1;
+         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
+diff --git a/runtime/src/overlay_loader.c b/runtime/src/overlay_loader.c
+index b1dfea61..e520bed7 100644
+--- a/runtime/src/overlay_loader.c
++++ b/runtime/src/overlay_loader.c
+@@ -2803,6 +2803,10 @@ static void init_callbacks(void) {
+         s_callbacks.cyc_load_byte  = psx_cyc_load_byte;
+         s_callbacks.cyc_lwc2_read  = psx_cyc_lwc2_read;
+         s_callbacks.icache_fetch   = psx_icache_fetch_fn;
++        {
++            extern uint32_t g_psx_icache_tv[1024];
++            s_callbacks.icache_tags = g_psx_icache_tv;
++        }
+         s_callbacks.muldiv_set     = psx_muldiv_set;
+         s_callbacks.muldiv_stall   = psx_muldiv_stall;
+         s_callbacks.mult_latency_s = psx_mult_latency_s;
+@@ -2909,13 +2913,15 @@ static void init_callbacks(void) {
+          * older host makes every hook a no-op (visual-only, never
+          * load-bearing). */
+         {
+-            static const PGXPHooks pgxp_hooks_table = {
++            extern PGXPInline *pgxp_inline_state(void);
++            static PGXPHooks pgxp_hooks_table = {
+                 psx_pgxp_load,
+                 psx_pgxp_store,
+                 psx_pgxp_alu,
+                 psx_pgxp_muldiv,
+                 psx_pgxp_cop2,
+             };
++            pgxp_hooks_table.inl = pgxp_inline_state();
+             s_callbacks.pgxp = &pgxp_hooks_table;
+         }
+     }
 diff --git a/runtime/src/pgxp.cpp b/runtime/src/pgxp.cpp
-index ded7324b..c190836b 100644
+index ded7324b..bb6dd040 100644
 --- a/runtime/src/pgxp.cpp
 +++ b/runtime/src/pgxp.cpp
-@@ -1362,6 +1362,121 @@ extern "C" void pgxp_native_exact_gpr(CPUState *cpu, uint32_t gpr_mask) {
+@@ -160,6 +160,29 @@ uint32_t psx_pgxp_plain_mask = 0;
+ uint32_t psx_pgxp_plain_values[32] = {};
+ }
+ static void flush_plain_writes(void);
++
++#define PGXP_HOT static inline __attribute__((always_inline))
++/* Shared with overlay shards (pgxp_hooks.h, PGXPInline). */
++static PGXPInline make_inline_state();
++extern PGXPInline s_inl;
++extern "C" PGXPInline *pgxp_inline_state(void) { return &s_inl; }
++PGXP_HOT uint32_t live_index(const PGXPValue *pv) {
++    if (pv >= s_scratch && pv < s_scratch + PGXP_SCRATCH_WORDS)
++        return PGXP_INLINE_RAM_WORDS + (uint32_t)(pv - s_scratch);
++    const size_t i = (size_t)(pv - s_ram);
++    return i < PGXP_INLINE_RAM_WORDS ? (uint32_t)i : UINT32_MAX;
++}
++PGXP_HOT void live_set(const PGXPValue *pv, bool on) {
++    const uint32_t i = live_index(pv);
++    if (i == UINT32_MAX) return;
++    const uint8_t bit = (uint8_t)(1u << (i & 7u));
++    if (on) s_inl.live[i >> 3] |= bit;
++    else    s_inl.live[i >> 3] &= (uint8_t)~bit;
++}
++PGXP_HOT void live_settle(const PGXPValue *pv) {
++    live_set(pv, pv->gen == s_gen && pv->flags != 0);
++}
++
+ struct PGXPLoadRegister {
+     PGXPValue value{};
+     PGXPScalar scalar{};
+@@ -204,6 +227,7 @@ extern "C" void psx_pgxp_load_delay_begin(uint32_t reg) {
+ }
+ extern "C" void psx_pgxp_load_delay_end(uint32_t reg,int keep_writer) {
+     if(!s_load_window.armed || s_load_window.reg!=reg)return;
++    flush_plain_writes();
+     if(s_load_window.hidden && !keep_writer && s_load_window.gen==s_gen)
+         put_load_register(reg,s_load_window.loaded);
+     s_load_window.armed=false;s_load_window.hidden=false;
+@@ -228,6 +252,7 @@ extern "C" void pgxp_invalidate_all(void) {
+     if (s_suppress != 0) { s_deferred_invalidate = 1; return; }
+     s_load_window={};
+     psx_pgxp_plain_mask = 0;
++    s_inl.known = 1u; s_inl.pending = 0u; s_inl.iknown = 0u; s_inl.ipend = 0u;
+     if (++s_gen == 0) {
+         ck_wrapped();
+         /* generation wrapped: physically clear so stale slots can't revive */
+@@ -335,14 +360,23 @@ extern "C" int pgxp_mod_request_take(int *cpu_mode, int *culling) {
+     return requested;
+ }
+ 
++/* Hooks do nothing inside the bracket, but the inline ones cannot tell: what
++ * they noted there is dropped at its end, with the register slots untouched. */
++static uint32_t s_suppressed_known = 1u;
+ extern "C" void pgxp_suppress_begin(void) {
+-    flush_plain_writes();
++    if (s_suppress == 0) {
++        const uint32_t known = s_inl.known;
++        flush_plain_writes();
++        s_suppressed_known = known;
++    }
+     ++s_suppress;
+     recompute_active();
+ }
+ 
+ extern "C" void pgxp_suppress_end(void) {
+     if (s_suppress != 0 && --s_suppress == 0) {
++        s_inl.known = s_suppressed_known;
++        s_inl.pending = 0u; s_inl.iknown = 0u; s_inl.ipend = 0u;
+         if (s_deferred_invalidate) {
+             s_deferred_invalidate = 0;
+             pgxp_invalidate_all();
+@@ -495,7 +529,7 @@ static inline size_t ck_index(const PGXPValue *pv) {
+ }
+ 
+ /* Journal a RAM / scratchpad slot before its first mutation in a pass. */
+-static inline void ck_note(PGXPValue *pv, uint32_t addr) {
++PGXP_HOT void ck_note(PGXPValue *pv, uint32_t addr) {
+     if (s_ck_depth == 0 || !pv) return;
+     if (s_ck_lossy || !s_ck_bits) { s_ck_lossy = 1; return; }
+     if (s_ram != s_ck_ram) {
+@@ -530,6 +564,7 @@ static int ck_in_pass(void) { return s_ck_depth != 0; }
+ static inline PGXPValue *pgxp_ptr_w(uint32_t addr) {
+     PGXPValue *pv = pgxp_ptr(addr);
+     ck_note(pv, addr);
++    if (pv) live_set(pv, true);                /* the caller may track it     */
+     return pv;
+ }
+ 
+@@ -602,6 +637,7 @@ static int restore_word_shadow(uint32_t addr, uint32_t expected,
+     ck_note(destination, addr);
+     if (s_ck_lossy) return 0;
+     *destination = value_from_word_shadow(in);
++    live_settle(destination);
+     source_set(destination, 0);
+     return 1;
+ }
+@@ -654,6 +690,7 @@ extern "C" void pgxp_checkpoint_rollback(void) {
+     for (size_t i = s_ck_n; i-- > 0;) {
+         PGXPJournalEntry *e = &s_ck_log[i];
+         *e->slot = e->old;
++        if (s_ram == s_ck_ram) live_settle(e->slot);
+         source_set(e->slot, e->source);
+         size_t k = e->index;
+         s_ck_bits[k >> 3] &= (uint8_t)~(1u << (k & 7u));
+@@ -795,7 +832,32 @@ static inline int32_t  f_simm(uint32_t i)  { return (int32_t)(int16_t)(i & 0xFFF
+ static inline void sc_kill(PGXPScalar *s) { s->gen = 0; }
+ /* Coalescing stores the last actual value, never a later CPU register value:
+  * the latter can have changed at a deferred guest load writeback. */
++static inline void sc_set(PGXPScalar *s, double v, uint32_t value);
++static void flush_inline_writes(void) {
++    for (uint32_t m = s_inl.pending; m != 0; m &= m - 1) {
++        const int r = __builtin_ctz(m);
++        pv_reset(&s_gpr[r], 0);
++        sc_kill(&s_gpr_s[r]);
++    }
++    for (uint32_t m = s_inl.ipend; m != 0; m &= m - 1) {
++        const int r = __builtin_ctz(m);
++        const uint32_t v = s_inl.val[r], form = s_inl.form[r];
++        PGXPValue *pv = &s_gpr[r];
++        pv_reset(pv, v);
++        if (form & PGXP_FORM_X) { pv->x16 = (int32_t)(int16_t)v * 65536; pv->flags |= PGXP_F_VX; }
++        if (form & PGXP_FORM_Y) { pv->y16 = ((int32_t)v >> 16) * 65536;  pv->flags |= PGXP_F_VY; }
++        if (form & PGXP_FORM_S) sc_set(&s_gpr_s[r], (double)(int32_t)v, v);
++        else                    sc_kill(&s_gpr_s[r]);
++    }
++    s_inl.pending = 0u;
++    s_inl.ipend = 0u;
++}
++/* For every entry other than the hooks below: the caller may track any
++ * register, so nothing is known about them afterwards. */
+ static void flush_plain_writes(void) {
++    flush_inline_writes();
++    s_inl.known = 1u;
++    s_inl.iknown = 0u;
+ #if (defined(PSX_NATIVE_PRECISION_SLICES) && PSX_NATIVE_PRECISION_SLICES) || \
+     (defined(PSX_PGXP_DATAFLOW) && PSX_PGXP_DATAFLOW)
+     const uint32_t mask = psx_pgxp_plain_mask;
+@@ -811,6 +873,12 @@ static void flush_plain_writes(void) {
+ #endif
+ }
+ 
++/* The hooks settle the one register they write. */
++PGXP_HOT void flush_hook_writes(void) {
++    if (psx_pgxp_plain_mask) flush_plain_writes();
++    else if (s_inl.pending | s_inl.ipend) flush_inline_writes();
++}
++
+ static inline void sc_set(PGXPScalar *s, double v, uint32_t value) {
+     s->v = v; s->value = value; s->gen = s_gen;
+ }
+@@ -818,6 +886,39 @@ static inline int sc_valid(const PGXPScalar *s, uint32_t value) {
+     return s->gen == s_gen && s->value == value;
+ }
+ 
++static inline int no_scalar(uint32_t r) {
++    return r == 0 || (s_gpr_s[r].gen != s_gen &&
++                      (s_gpr[r].gen != s_gen ||
++                       (s_gpr[r].flags & PGXP_F_VXY) != PGXP_F_VXY));
++}
++static inline int no_shadow(uint32_t r) {
++    return r == 0 || (s_gpr_s[r].gen != s_gen &&
++                      (s_gpr[r].gen != s_gen || s_gpr[r].flags == 0));
++}
++/* The form of a slot that only restates its word, or -1. */
++PGXP_HOT int whole_form(const PGXPValue *pv) {
++    if (pv->gen != s_gen || (pv->flags & ~PGXP_F_VXY)) return -1;
++    if ((pv->flags & PGXP_F_VX) && pv->x16 != (int32_t)(int16_t)pv->value * 65536) return -1;
++    if ((pv->flags & PGXP_F_VY) && pv->y16 != ((int32_t)pv->value >> 16) * 65536) return -1;
++    return ((pv->flags & PGXP_F_VX) ? PGXP_FORM_X : 0) | ((pv->flags & PGXP_F_VY) ? PGXP_FORM_Y : 0);
++}
++PGXP_HOT void known_settle(uint32_t r) {
++    const uint32_t bit = UINT32_C(1) << r;
++    s_inl.iknown &= ~bit;
++    if (no_shadow(r)) { s_inl.known |= bit; return; }
++    s_inl.known &= ~bit;
++    int form = whole_form(&s_gpr[r]);
++    if (form < 0) return;
++    const PGXPScalar *sc = &s_gpr_s[r];
++    if (sc->gen == s_gen) {
++        if (sc->value != s_gpr[r].value || sc->v != (double)(int32_t)sc->value) return;
++        form |= PGXP_FORM_S;
++    }
++    s_inl.form[r] = (uint8_t)form;
++    s_inl.val[r] = s_gpr[r].value;
++    s_inl.iknown |= bit;
++}
++
+ /* A GPR write that produces no scalar ends whatever scalar the register had. */
+ static inline void gpr_written(uint32_t r) { if (r != 0) sc_kill(&s_gpr_s[r]); }
+ 
+@@ -893,12 +994,7 @@ static inline void gte_sxy2_mirror(uint32_t reg) {
+     else if (reg == 15) pv_copy(&s_gte[14], &s_gte[15]);
+ }
+ 
+-extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
+-                              uint32_t addr, uint32_t value) {
+-    (void)cpu;
+-    if (!g_pgxp_active) return;
+-    ++s_hook_stats.load;
+-    flush_plain_writes();
++PGXP_HOT void load_hook(uint32_t instr, uint32_t addr, uint32_t value) {
+     uint32_t rt = f_rt(instr);
+     if (rt == 0) return;
+     PGXPValue *dst = &s_gpr[rt];
+@@ -912,13 +1008,15 @@ extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
+         lop = 0x23;
+     switch (lop) {
+     case 0x23: {                               /* LW                          */
+-        PGXPValue *src = pgxp_ptr_w(addr);     /* validation may mutate it    */
++        PGXPValue *src = pgxp_ptr(addr);       /* validation may mutate it    */
++        ck_note(src, addr);
+         if (src && src->gen == s_gen) {
+             pv_validate(src, value);
+             pv_copy(dst, src);
+         } else {
+             pv_reset(dst, value);
+         }
++        if (src) live_settle(src);
+         return;
+     }
+     case 0x21:                                 /* LH                          */
+@@ -950,6 +1048,16 @@ extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
+     }
+ }
+ 
++extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
++                              uint32_t addr, uint32_t value) {
++    (void)cpu;
++    if (!g_pgxp_active) return;
++    ++s_hook_stats.load;
++    flush_hook_writes();
++    load_hook(instr, addr, value);
++    known_settle(f_rt(instr));
++}
++
+ /* Shared logical partial-word publication. In particular, never read or
+  * validate the unconsumed destination half: an SH into a generation-stale
+  * word knows only its written half, even if live RAM contains other bits. */
+@@ -987,12 +1095,7 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
+     }
+ }
+ 
+-extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
+-                               uint32_t addr, uint32_t value) {
+-    (void)cpu;
+-    if (!g_pgxp_active) return;
+-    ++s_hook_stats.store;
+-    flush_plain_writes();
++PGXP_HOT void store_hook(uint32_t instr, uint32_t addr, uint32_t value) {
+     PGXPValue *dst = pgxp_ptr_w(addr);
+     if (!dst) return;
+     uint32_t rt = f_rt(instr);
+@@ -1057,17 +1160,21 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
+     }
+ }
+ 
++extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
++                               uint32_t addr, uint32_t value) {
++    (void)cpu;
++    if (!g_pgxp_active) return;
++    ++s_hook_stats.store;
++    flush_hook_writes();
++    store_hook(instr, addr, value);
++    if (const PGXPValue *pv = pgxp_ptr(addr)) live_settle(pv);
++}
++
+ /* ------------------------------------------------------------------------- */
+ /* Memory-mode hooks: COP2 transfers                                          */
+ /* ------------------------------------------------------------------------- */
+ 
+-extern "C" void psx_pgxp_cop2(struct CPUState *cpu, uint32_t instr,
+-                              uint32_t value, uint32_t addr) {
+-    (void)cpu;
+-    if (!g_pgxp_active) return;
+-    ++s_hook_stats.cop2;
+-    flush_plain_writes();
+-
++static void cop2_hook(uint32_t instr, uint32_t value, uint32_t addr) {
+     switch (f_op(instr)) {
+     case 0x32: {                               /* LWC2: gte[rt] <- [addr]     */
+         PGXPValue *src = pgxp_ptr_w(addr);     /* validation may mutate it    */
+@@ -1181,6 +1288,16 @@ extern "C" void psx_pgxp_cop2(struct CPUState *cpu, uint32_t instr,
+     }
+ }
+ 
++extern "C" void psx_pgxp_cop2(struct CPUState *cpu, uint32_t instr,
++                              uint32_t value, uint32_t addr) {
++    (void)cpu;
++    if (!g_pgxp_active) return;
++    ++s_hook_stats.cop2;
++    flush_hook_writes();
++    cop2_hook(instr, value, addr);
++    if (f_op(instr) == 0x12) known_settle(f_rt(instr));
++}
++
+ /* Native geometry transports the existing word receipts instead of executing
+  * the CPU load/ALU/store shadow stream. No receipt survives the operation. */
+ static int native_word_valid(const PGXPNativeWord *word) {
+@@ -1362,6 +1479,121 @@ extern "C" void pgxp_native_exact_gpr(CPUState *cpu, uint32_t gpr_mask) {
      ++s_hook_stats.native_clobbers;
  }
  
@@ -416,11 +1258,432 @@ index ded7324b..c190836b 100644
  extern "C" int pgxp_native_import_control(uint32_t reg, const PGXPNativeWord *word) {
      if (reg >= 32u || !native_word_valid(word)) return 0;
      if (!g_pgxp_active) return 1;
+@@ -1582,7 +1814,7 @@ static const PGXPValue kNoShadow = {};
+ /* Snapshot a source GPR shadow: the destination may alias a source (in-place
+  * ops such as `or t2, t2, t9` or `addiu t0, t0, 4`), and it is reset before
+  * the sources are read. */
+-static inline const PGXPTemp *gpr_shadow(uint32_t r, PGXPTemp *copy) {
++PGXP_HOT const PGXPTemp *gpr_shadow(uint32_t r, PGXPTemp *copy) {
+     static_cast<PGXPValue&>(*copy) = (r != 0) ? s_gpr[r] : kNoShadow;
+     copy->source = r != 0 ? source_get(&s_gpr[r]) : 0;
+     return copy;
+@@ -1595,7 +1827,7 @@ static inline const PGXPTemp *gpr_shadow(uint32_t r, PGXPTemp *copy) {
+  * s1 = rt, s2 = shamt (or rs for the variable forms); MF/MT HI/LO s1 = the
+  * moved value. Computed before the half tier resets the destination, which
+  * may alias a source. */
+-static int alu_scalar(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2,
++PGXP_HOT int alu_scalar(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2,
+                       int *dst_reg, double *out) {
+     const uint32_t op = f_op(instr);
+     int pa = 0, pb = 0;
+@@ -1629,11 +1861,11 @@ static int alu_scalar(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2,
+             if (left) {
+                 const int64_t exact = (int64_t)(int32_t)s1 * ((int64_t)1 << sh);
+                 if (exact != (int64_t)(int32_t)result) return 0;   /* wrapped     */
+-                *out = std::ldexp(a, (int)sh);
++                *out = a * (double)(UINT32_C(1) << sh);
+                 return 1;
+             }
+             if (logical && (int32_t)s1 < 0) return 0;  /* not a division      */
+-            *out = std::ldexp(a, -(int)sh);    /* floor(a/2^sh) is the guest  */
++            *out = a / (double)(UINT32_C(1) << sh); /* floor(a/2^sh) is the guest  */
+             return 1;
+         }
+         case 0x20: case 0x21: case 0x22: case 0x23: {  /* ADD(U) / SUB(U)     */
+@@ -1701,7 +1933,77 @@ static void add_immediate_halves(PGXPValue *dst, const PGXPTemp *a,
+     return;
+ }
+ 
+-static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
++PGXP_HOT void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
++
++/* Most ALU results have no tracked operand, and their outcome is then a plain
++ * reset. alu_plain settles exactly those cases, with the same result as the
++ * two tiers below, and returns 0 for everything else. Register 0 never holds
++ * a shadow. */
++static inline int plain_result(uint32_t r, uint32_t result, uint16_t flags) {
++    if (r != 0) {
++        PGXPValue *dst = &s_gpr[r];
++        dst->x16 = 0; dst->y16 = 0; dst->z = 0;
++        dst->flags = flags;
++        dst->value = result;
++        dst->gen = s_gen;
++        sc_kill(&s_gpr_s[r]);
++        if (flags == 0) s_inl.known |= UINT32_C(1) << r;
++        else            s_inl.known &= ~(UINT32_C(1) << r);
++        s_inl.iknown &= ~(UINT32_C(1) << r);
++    }
++    return 1;
++}
++static inline uint16_t zero_halves(uint32_t v) {
++    return (uint16_t)(((v & 0xFFFFu) == 0 ? PGXP_F_VX : 0) |
++                      ((v >> 16) == 0 ? PGXP_F_VY : 0));
++}
++
++PGXP_HOT int alu_plain(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
++    if (s_sources) return 0;                   /* lineage needs the full path */
++    const uint32_t rs = f_rs(instr), rt = f_rt(instr);
++    switch (f_op(instr)) {
++    case 0x00: {
++        const uint32_t funct = f_funct(instr), rd = f_rd(instr);
++        switch (funct) {
++        case 0x00: case 0x02: case 0x03: case 0x04: case 0x06: case 0x07:
++            if ((funct < 4 ? f_shamt(instr) : (s2 & 31u)) == 16u || !no_scalar(rt)) return 0;
++            return plain_result(rd, result, 0);
++        case 0x20: case 0x21: case 0x22: case 0x23:
++            if (!no_shadow(rs) || !no_shadow(rt)) return 0;
++            return plain_result(rd, result, 0);
++        case 0x24: case 0x25: case 0x26: case 0x27:
++            if (!no_shadow(rs) || !no_shadow(rt)) return 0;
++            return plain_result(rd, result,
++                (funct == 0x25 && (rs == 0 || rt == 0)) ? 0 : zero_halves(result));
++        case 0x2A: case 0x2B:                  /* SLT / SLTU                  */
++            return plain_result(rd, result, 0);
++        default:
++            return 0;
++        }
++    }
++    case 0x08: case 0x09:                      /* ADDI / ADDIU                */
++        return no_shadow(rs) ? plain_result(rt, result, 0) : 0;
++    case 0x0A: case 0x0B:                      /* SLTI / SLTIU                */
++        return plain_result(rt, result, 0);
++    case 0x0C: case 0x0E:                      /* ANDI / XORI                 */
++        return no_shadow(rs) ? plain_result(rt, result, zero_halves(result)) : 0;
++    case 0x0D:                                 /* ORI: see alu_halves         */
++        if (!no_shadow(rs)) return 0;
++        plain_result(rt, result, zero_halves(result));
++        if (rt != 0 && (s1 & 0xFFFFu) == 0) {
++            s_gpr[rt].x16 = (int32_t)(int16_t)(instr & 0xFFFFu) * 65536;
++            s_gpr[rt].flags |= PGXP_F_VX;
++            s_inl.known &= ~(UINT32_C(1) << rt);
++        }
++        return 1;
++    case 0x0F:                                 /* LUI                         */
++        plain_result(rt, result, PGXP_F_VXY);
++        if (rt != 0) s_gpr[rt].y16 = ((int32_t)result >> 16) * 65536;
++        return 1;
++    default:
++        return 0;
++    }
++}
+ 
+ extern "C" void psx_pgxp_region_materialize(struct CPUState *cpu, uint32_t mask,
+         uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+@@ -1754,23 +2056,8 @@ extern "C" void psx_pgxp_region_add_immediates(CPUState *cpu,
+     }
+ }
+ 
+-extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
+-                             uint32_t result, uint32_t s1, uint32_t s2) {
+-    (void)cpu;
+-    if (!g_pgxp_active) return;
+-    ++s_hook_stats.alu;
+-    flush_plain_writes();
+-    int dst = -1;
+-    double v = 0.0;
+-    const int has = s_cpu_mode && alu_scalar(instr, result, s1, s2, &dst, &v);
+-    alu_halves(instr, result, s1, s2);
+-    if (dst > 0 && dst < 34) {
+-        if (has) sc_set(&s_gpr_s[dst], v, result);
+-        else     sc_kill(&s_gpr_s[dst]);
+-    }
+-}
+ 
+-static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
++PGXP_HOT void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
+     uint32_t op = f_op(instr);
+     PGXPTemp ca, cb;
+ 
+@@ -1918,13 +2205,253 @@ static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
+     }
+ }
+ 
++PGXP_HOT void alu_hook(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2,
++                       bool try_plain) {
++    if (!g_pgxp_active) return;
++    ++s_hook_stats.alu;
++    flush_hook_writes();
++    if (try_plain && alu_plain(instr, result, s1, s2)) return;
++    int dst = -1;
++    double v = 0.0;
++    const int has = s_cpu_mode && alu_scalar(instr, result, s1, s2, &dst, &v);
++    alu_halves(instr, result, s1, s2);
++    if (dst > 0 && dst < 34) {
++        if (has) sc_set(&s_gpr_s[dst], v, result);
++        else     sc_kill(&s_gpr_s[dst]);
++    }
++    known_settle(f_op(instr) == 0 ? f_rd(instr) : f_rt(instr));
++}
++
++extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
++                             uint32_t result, uint32_t s1, uint32_t s2) {
++    (void)cpu;
++    alu_hook(instr, result, s1, s2, true);
++}
++
++/* ---- Whole numbers. Index and address arithmetic keeps producing shadows
++ * that only restate the register (a shift by 16 or an LH marks a half as
++ * exact, and the mark spreads). The rules of alu_scalar and alu_halves then
++ * reduce to which parts of the result count as tracked. Anything that could
++ * leave whole numbers goes to the full body. */
++PGXP_HOT int whole_operand(uint32_t r, uint32_t value) {   /* form, or -1 */
++    const uint32_t bit = UINT32_C(1) << r;
++    if (s_inl.known & bit) return 0;
++    if ((s_inl.iknown & bit) && s_inl.val[r] == value) return s_inl.form[r];
++    return -1;
++}
++PGXP_HOT bool whole_precise(int form, uint32_t v) {        /* reg_scalar      */
++    return (form & PGXP_FORM_S) ||
++           ((form & 3) == 3 && ((int32_t)v == (int32_t)(int16_t)v || v == (v & 0xFFFFu)));
++}
++PGXP_HOT void whole_result(uint32_t r, uint32_t value, uint32_t form) {
++    const uint32_t bit = UINT32_C(1) << r;
++    if (r == 0) return;
++    if (form == 0) {
++        s_inl.known |= bit; s_inl.pending |= bit;
++        s_inl.iknown &= ~bit; s_inl.ipend &= ~bit;
++    } else {
++        s_inl.known &= ~bit; s_inl.pending &= ~bit;
++        s_inl.iknown |= bit; s_inl.ipend |= bit;
++        s_inl.val[r] = value; s_inl.form[r] = (uint8_t)form;
++    }
++}
++PGXP_HOT int32_t lo_s(uint32_t v) { return (int32_t)(int16_t)v; }
++PGXP_HOT int32_t hi_s(uint32_t v) { return (int32_t)v >> 16; }
++
++/* Returns the form of the result, or -1. */
++PGXP_HOT int whole_alu(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
++    const uint32_t op = f_op(instr), rs = f_rs(instr), rt = f_rt(instr);
++    if (op == 0) {
++        const uint32_t funct = f_funct(instr);
++        if (funct <= 7) {
++            const int a = whole_operand(rt, s1);
++            if (a < 0) return -1;
++            const uint32_t sh = s2 & 31u;
++            const uint32_t halves_sh = funct < 4 ? f_shamt(instr) : sh;
++            const bool left = (funct & 3u) == 0;
++            int form = 0;
++            if (whole_precise(a, s1)) {
++                if (left) {
++                    if ((int64_t)(int32_t)s1 * ((int64_t)1 << sh) == (int64_t)(int32_t)result) form = PGXP_FORM_S;
++                } else if ((funct & 3u) != 2 || (int32_t)s1 >= 0) {
++                    if (s1 & ((UINT32_C(1) << sh) - 1u)) return -1;      /* a fraction */
++                    form = PGXP_FORM_S;
++                }
++            }
++            if (halves_sh == 16) {
++                if (rt == 0) return form;
++                const uint32_t bit = UINT32_C(1) << rt;
++                if (!((s_inl.pending | s_inl.iknown) & bit) && s_gpr[rt].gen != s_gen) return form;
++                form |= left ? PGXP_FORM_X | ((a & PGXP_FORM_X) ? PGXP_FORM_Y : 0)
++                             : PGXP_FORM_Y | ((a & PGXP_FORM_Y) ? PGXP_FORM_X : 0);
++            }
++            return form;
++        }
++        if (funct < 0x20) return -1;
++        const int a = whole_operand(rs, s1), b = whole_operand(rt, s2);
++        if ((a | b) < 0) return -1;
++        if (funct < 0x24) {
++            const int sub = funct >= 0x22;
++            int form = 0;
++            if (whole_precise(a, s1) || whole_precise(b, s2)) {
++                const int64_t exact = sub ? (int64_t)(int32_t)s1 - (int32_t)s2 : (int64_t)(int32_t)s1 + (int32_t)s2;
++                if (exact == (int64_t)(int32_t)result) form = PGXP_FORM_S;
++            }
++            if (rt == 0 || (!sub && rs == 0)) return form | ((rt == 0 ? a : b) & 3);
++            if (((a | b) & 3) == 0 || !halves_independent(s1, s2, result, sub)) return form;
++            if ((sub ? lo_s(s1) - lo_s(s2) : lo_s(s1) + lo_s(s2)) != lo_s(result) ||
++                (sub ? hi_s(s1) - hi_s(s2) : hi_s(s1) + hi_s(s2)) != hi_s(result)) return -1;
++            return form | 3;
++        }
++        if (funct == 0x25 && (rs == 0 || rt == 0)) {
++            const int m = rt == 0 ? a : b;
++            return (m & 3) | (whole_precise(m, result) ? PGXP_FORM_S : 0);
++        }
++        const uint32_t da = s1 ^ result, db = s2 ^ result;
++        return ((((a & PGXP_FORM_X) && !(da & 0x7FFu)) || ((b & PGXP_FORM_X) && !(db & 0x7FFu)) ||
++                 !(result & 0xFFFFu)) ? PGXP_FORM_X : 0) |
++               ((((a & PGXP_FORM_Y) && !(da & 0x7FF0000u)) || ((b & PGXP_FORM_Y) && !(db & 0x7FF0000u)) ||
++                 !(result >> 16)) ? PGXP_FORM_Y : 0);
++    }
++    const int a = whole_operand(rs, s1);
++    if (a < 0) return -1;
++    if (op == 0x08 || op == 0x09) {
++        const int32_t imm = f_simm(instr);
++        int form = 0;
++        if (whole_precise(a, s1) && (int64_t)(int32_t)s1 + imm == (int64_t)(int32_t)result) form = PGXP_FORM_S;
++        if (imm == 0) return form | (a & 3);
++        const uint32_t mag = (uint32_t)(imm < 0 ? -imm : imm);
++        if ((a & 3) == 0 || !halves_independent(s1, mag, result, imm < 0)) return form;
++        if (mag == 0x8000u || lo_s(s1) + imm != lo_s(result)) return -1;
++        return form | 3;
++    }
++    const uint32_t da = s1 ^ result;
++    int form = (((a & PGXP_FORM_X) && !(da & 0x7FFu)) || !(result & 0xFFFFu) ? PGXP_FORM_X : 0) |
++               (((a & PGXP_FORM_Y) && !(da & 0x7FF0000u)) || !(result >> 16) ? PGXP_FORM_Y : 0);
++    if (op == 0x0D && (s1 & 0xFFFFu) == 0) form |= PGXP_FORM_X;
++    return form;
++}
++PGXP_HOT bool whole_ready(void) { return s_cpu_mode && !s_sources && !psx_pgxp_plain_mask; }
++
++/* One body per instruction kind (PGXPInline): the kind is forced to its
++ * literal value, so every decode below folds. Plain results never get here. */
++template <uint32_t K> __attribute__((noinline)) static void alu_full(
++        uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2);
++template <uint32_t K> static void alu_kind(uint32_t instr, uint32_t result,
++                                           uint32_t s1, uint32_t s2) {
++    if constexpr (K >= PGXP_KIND_SLL16)
++        instr = (instr & 0x03FFF800u) | (16u << 6) |
++                (K == PGXP_KIND_SLL16 ? 0u : K == PGXP_KIND_SRL16 ? 2u : 3u);
++    else if constexpr (K >= PGXP_KIND_OP)
++        instr = (instr & 0x03FFFFFFu) | ((K - PGXP_KIND_OP) << 26);
++    else
++        instr = (instr & 0x03FFFFC0u) | K;
++    if constexpr (K >= PGXP_KIND_SLL16) s2 = 16u;
++    if (!g_pgxp_active) return;
++    if constexpr (K != 0x10 && K != 0x12) {
++        if (__builtin_expect(whole_ready(), 1)) {
++            const int form = whole_alu(instr, result, s1, s2);
++            if (__builtin_expect(form >= 0, 1)) {
++                whole_result(f_op(instr) == 0 ? f_rd(instr) : f_rt(instr), result, (uint32_t)form);
++                return;
++            }
++        }
++    }
++    alu_full<K>(instr, result, s1, s2);
++}
++template <uint32_t K> static void alu_full(uint32_t instr, uint32_t result,
++                                           uint32_t s1, uint32_t s2) {
++    if constexpr (K >= PGXP_KIND_SLL16)
++        instr = (instr & 0x03FFF800u) | (16u << 6) |
++                (K == PGXP_KIND_SLL16 ? 0u : K == PGXP_KIND_SRL16 ? 2u : 3u);
++    else if constexpr (K >= PGXP_KIND_OP)
++        instr = (instr & 0x03FFFFFFu) | ((K - PGXP_KIND_OP) << 26);
++    else
++        instr = (instr & 0x03FFFFC0u) | K;
++    if constexpr (K >= PGXP_KIND_SLL16) s2 = 16u;
++    alu_hook(instr, result, s1, s2, false);
++}
++static void alu_any(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2) {
++    alu_hook(instr, result, s1, s2, true);
++}
++template <uint32_t OP> static void load_kind(uint32_t instr, uint32_t addr, uint32_t value) {
++    if (!g_pgxp_active) return;
++    instr = (instr & 0x03FFFFFFu) | (OP << 26);
++    if constexpr (OP == 0x21 || OP == 0x23 || OP == 0x25) {
++        if (__builtin_expect(whole_ready(), 1)) {
++            const PGXPValue *src = pgxp_ptr(addr);
++            const bool live = src && src->gen == s_gen && src->flags != 0;
++            if constexpr (OP == 0x23) {
++                const int form = !live ? 0 : src->value == value ? whole_form(src) : -1;
++                if (form >= 0) { whole_result(f_rt(instr), value, (uint32_t)form); return; }
++            } else if (!live) {
++                whole_result(f_rt(instr), value, PGXP_FORM_Y);
++                return;
++            }
++        }
++    }
++    ++s_hook_stats.load;
++    flush_hook_writes();
++    load_hook(instr, addr, value);
++    known_settle(f_rt(instr));
++}
++template <uint32_t OP> static void store_kind(uint32_t instr, uint32_t addr, uint32_t value) {
++    if (!g_pgxp_active) return;
++    instr = (instr & 0x03FFFFFFu) | (OP << 26);
++    if constexpr (OP == 0x2B) {
++        const uint32_t rt = f_rt(instr);
++        int form;
++        if (__builtin_expect(whole_ready() && !s_store_ring, 1) &&
++            (form = whole_operand(rt, value)) >= 0) {
++            PGXPValue *dst = pgxp_ptr(addr);
++            if (!dst) return;
++            ck_note(dst, addr);
++            if ((form & PGXP_FORM_S) && (int32_t)value == lo_s(value)) form = 3;
++            dst->x16 = (form & PGXP_FORM_X) ? lo_s(value) * 65536 : 0;
++            dst->y16 = (form & PGXP_FORM_Y) ? hi_s(value) * 65536 : 0;
++            dst->z = 0;
++            dst->flags = (uint16_t)(((form & PGXP_FORM_X) ? PGXP_F_VX : 0) | ((form & PGXP_FORM_Y) ? PGXP_F_VY : 0));
++            dst->value = value;
++            dst->gen = s_gen;
++            live_set(dst, (form & 3) != 0);
++            return;
++        }
++    }
++    ++s_hook_stats.store;
++    flush_hook_writes();
++    store_hook(instr, addr, value);
++    if (const PGXPValue *pv = pgxp_ptr(addr)) live_settle(pv);
++}
++static PGXPInline make_inline_state() {
++    PGXPInline f{};
++    f.known = 1u;
++    for (auto &fn : f.alu) fn = alu_any;
++#define PGXP_KIND(k) f.alu[k] = alu_kind<k>
++    PGXP_KIND(0x00); PGXP_KIND(0x02); PGXP_KIND(0x03); PGXP_KIND(0x04); PGXP_KIND(0x06);
++    PGXP_KIND(0x07); PGXP_KIND(0x10); PGXP_KIND(0x12); PGXP_KIND(0x20); PGXP_KIND(0x21);
++    PGXP_KIND(0x22); PGXP_KIND(0x23); PGXP_KIND(0x24); PGXP_KIND(0x25); PGXP_KIND(0x26);
++    PGXP_KIND(0x27); PGXP_KIND(PGXP_KIND_OP + 0x08); PGXP_KIND(PGXP_KIND_OP + 0x09);
++    PGXP_KIND(PGXP_KIND_OP + 0x0C); PGXP_KIND(PGXP_KIND_OP + 0x0D);
++    PGXP_KIND(PGXP_KIND_OP + 0x0E); PGXP_KIND(PGXP_KIND_SLL16);
++    PGXP_KIND(PGXP_KIND_SRL16); PGXP_KIND(PGXP_KIND_SRA16);
++#undef PGXP_KIND
++    f.mem[0x20] = load_kind<0x20>; f.mem[0x21] = load_kind<0x21>; f.mem[0x22] = load_kind<0x22>;
++    f.mem[0x23] = load_kind<0x23>; f.mem[0x24] = load_kind<0x24>; f.mem[0x25] = load_kind<0x25>;
++    f.mem[0x26] = load_kind<0x26>;
++    f.mem[0x28] = store_kind<0x28>; f.mem[0x29] = store_kind<0x29>; f.mem[0x2A] = store_kind<0x2A>;
++    f.mem[0x2B] = store_kind<0x2B>; f.mem[0x2E] = store_kind<0x2E>;
++    return f;
++}
++PGXPInline s_inl = make_inline_state();
++extern "C" { PGXPInline *g_pgxp_inl = &s_inl; }
++
+ extern "C" void psx_pgxp_muldiv(struct CPUState *cpu, uint32_t instr,
+                                 uint32_t hi, uint32_t lo,
+                                 uint32_t s1, uint32_t s2) {
+     (void)cpu;
+     if (!g_pgxp_active) return;
+     ++s_hook_stats.muldiv;
+-    flush_plain_writes();
++    flush_hook_writes();
+     /* Products/quotients of screen coordinates are not screen coordinates:
+      * the half shadows of HI/LO are known-but-imprecise. The scalar tier
+      * (cpu-mode) does carry a product or quotient when an operand is precise:
+@@ -2184,6 +2711,7 @@ extern "C" int psx_mod_record_cpu_projected_vertex(const CPUState* cpu,
+     if (expected != clamped || psx_host_read_word(address) != expected) return 0;
+     PGXPValue* pv = pgxp_ptr(address);
+     if (!pv) return 0;
++    live_set(pv, true);
+     pv->value = expected; pv->gen = s_gen;
+     /* The ordinary precision tier remains at the original CPU coordinates.
+      * Only the explicit full projection carries values outside those rails. */
+diff --git a/runtime/src/psx_cycles.c b/runtime/src/psx_cycles.c
+index 2f041359..f1b646a3 100644
+--- a/runtime/src/psx_cycles.c
++++ b/runtime/src/psx_cycles.c
+@@ -837,7 +837,7 @@ void psx_idle_skip_set_store_tracker(int *gate, const uint32_t *addr, const uint
+     s_last_addr = addr ? addr : &s_no_store;
+     s_last_val = val ? val : &s_no_store;
+ }
+-enum { IDLE_EDGES_MAX = 8, IDLE_SITES_MAX = 16 };
++enum { IDLE_EDGES_MAX = 8, IDLE_POLL_EDGES_MAX = 24, IDLE_SITES_MAX = 16 };
+ /* Audited sites. The detector proves the loop's shape over the passes it
+  * sees; it cannot prove that no later counter-dependent exit exists (an exit
+  * at counter == 500 would be skipped over). Only sites a developer audited
+@@ -1079,7 +1079,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
+      * is checked here; stores are counted over the whole iteration at the
+      * anchor. */
+     if ((ext || poll) && s_idle_pc != 0 && check_pc != s_idle_pc &&
+-        s_idle_edges < IDLE_EDGES_MAX && mmio_quiet) {
++        s_idle_edges < (uint32_t)(poll ? IDLE_POLL_EDGES_MAX : IDLE_EDGES_MAX) && mmio_quiet) {
+         s_idle_edges++;
+         return;
+     }
 diff --git a/runtime/src/psx_keybinds.c b/runtime/src/psx_keybinds.c
-index 6995cdb1..05220d8d 100644
+index 6995cdb1..17fb9d64 100644
 --- a/runtime/src/psx_keybinds.c
 +++ b/runtime/src/psx_keybinds.c
-@@ -373,11 +373,37 @@ static void load_ini(const char *path) {
+@@ -373,11 +373,38 @@ static void load_ini(const char *path) {
  
  /* ── Public API ───────────────────────────────────────────────────────────── */
  
@@ -446,7 +1709,8 @@ index 6995cdb1..05220d8d 100644
 +        fclose(test);
 +        load_ini(s_ini_path);
 +#ifdef PSX_TITLE_KEYBOARD_DEFAULTS
-+        if (player1_is_framework_map()) {
++        if (player1_is_framework_map() ||
++            psx_title_keyboard_superseded(&s_binds.player[0], &s_alt_binds.player[0])) {
 +            apply_title_defaults();
 +            write_ini(s_ini_path);
 +        }
@@ -460,7 +1724,7 @@ index 6995cdb1..05220d8d 100644
  }
  
  const PsxKeyBinds *psx_keybinds_get(void) { return &s_binds; }
-@@ -540,6 +566,9 @@ void psx_keybinds_reset_player(int player) {
+@@ -540,6 +567,9 @@ void psx_keybinds_reset_player(int player) {
      if (player < 1 || player > PSXKB_MAX_PLAYERS) return;
      *player_binds(player) = s_default_binds.player[0];
      memset(player_alt_binds(player), 0, sizeof(PsxPlayerBinds)); /* alts: unbound */
@@ -470,3 +1734,88 @@ index 6995cdb1..05220d8d 100644
  }
  
  void psx_keybinds_save(void) {
+diff --git a/runtime/tests/test_local_mouse_policy.cpp b/runtime/tests/test_local_mouse_policy.cpp
+index ce98687d..a03cb10b 100644
+--- a/runtime/tests/test_local_mouse_policy.cpp
++++ b/runtime/tests/test_local_mouse_policy.cpp
+@@ -321,8 +321,25 @@ int main() {
+             CHECK(game.control(now+2*Ms,now+2*Ms,psx::MouseControl::Left,true,false));
+             game.control(now+3*Ms,now+3*Ms,psx::MouseControl::Left,false,false);
+         }
++        { // outside play Escape is the game's key and keeps capture
++            guest=false;game.update(now+3*Ms,host);
++            CHECK(!game.control(now+3*Ms,now+3*Ms,psx::MouseControl::Escape,true,false));
++            CHECK(game.captured());
++            guest=true;game.update(now+4*Ms,host);
++            CHECK(!game.control(now+4*Ms,now+4*Ms,psx::MouseControl::Escape,true,true));
++            CHECK(game.captured());
++        }
+         CHECK(game.control(now+4*Ms,now+4*Ms,psx::MouseControl::Escape,true,false));
+         game.update(now+5*Ms,host);CHECK(!game.captured());
++        { // menus get the wheel without consuming it, captured or not
++            const unsigned before=wheel_events;auto away=host;away.focused=false;
++            CHECK(!game.wheel(now+5*Ms,now+5*Ms,0,1) && wheel_events==before); // play, released
++            guest=false;game.update(now+6*Ms,host);
++            CHECK(!game.wheel(now+6*Ms,now+6*Ms,0,-1) && wheel_events==before+1);
++            game.update(now+7*Ms,away);
++            CHECK(!game.wheel(now+7*Ms,now+7*Ms,0,1) && wheel_events==before+1);
++            guest=true;game.update(now+8*Ms,host);
++        }
+         game.clear();
+     }
+     policy.reset();host.hold_conflict=false;capture_ok=false;CHECK(acquire());CHECK(!policy.captured());
+diff --git a/runtime/tests/test_pgxp.cpp b/runtime/tests/test_pgxp.cpp
+index e6ad7b7b..18a70e8e 100644
+--- a/runtime/tests/test_pgxp.cpp
++++ b/runtime/tests/test_pgxp.cpp
+@@ -4,6 +4,8 @@
+  * on: provenance roundtrips, validate-on-read, half-word semantics, the
+  * repack arithmetic, the suppression bracket, and the GPU-side safeguards. */
+ 
++/* These checks cover the full calculation tracking. */
++#define PGXP_COORDS_ONLY 0
+ #include "pgxp.h"
+ #include "pgxp_hooks.h"
+ 
+@@ -108,6 +110,13 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
+     return r;
+ }
+ 
++/* The inline hooks do not record the word of a register that tracks nothing. */
++#if defined(PGXP_INLINE_HOOKS)
++#define PLAIN_WORD_IS(v) ((void)word, true)
++#else
++#define PLAIN_WORD_IS(v) (word == (v))
++#endif
++
+ int main(void) {
+     /* Presentation lineage works while correction is off and carries only
+      * explicit source IDs, including two vertices at the same position. */
+@@ -1144,13 +1153,25 @@ int main(void) {
+         PGXP_PLAIN_ALU(6u, ADDIU(6, 6, 1), 10u, 9u, 1u);
+         pgxp_checkpoint_rollback();
+         CHECK(pgxp_debug_shadow(1, 6, &live, &word, &flags, &x, &y, &z));
+-        CHECK(live && word == 9u && flags == 0);
++        CHECK(live && PLAIN_WORD_IS(9u) && flags == 0);
+         PGXP_PLAIN_ALU(6u, ADDIU(0, 6, 12), 12u, 0u, 12u);
+         pgxp_suppress_begin();
+         PGXP_PLAIN_ALU(6u, ADDIU(0, 6, 99), 99u, 0u, 99u);
+         pgxp_suppress_end();
+         CHECK(pgxp_debug_shadow(1, 6, &live, &word, &flags, &x, &y, &z));
+-        CHECK(live && word == 12u && flags == 0);
++        CHECK(live && PLAIN_WORD_IS(12u) && flags == 0);
++        /* A tracked register written inside the bracket is still tracked after it. */
++        pgxp_gte_push_sxy(98304, 0, 100, 1u);
++        psx_pgxp_cop2(cpu, MFC2(7, 14), 1u, 0);
++        CHECK(pgxp_debug_shadow(1, 7, &live, &word, &flags, &x, &y, &z));
++        const uint32_t tracked = flags;
++        CHECK(live && word == 1u && tracked != 0);
++        pgxp_suppress_begin();
++        PGXP_ALU(ADDIU(0, 7, 99), 99u, 0u, 99u);
++        PGXP_ALU(ADDIU(0, 6, 98), 98u, 0u, 98u);
++        pgxp_suppress_end();
++        CHECK(pgxp_debug_shadow(1, 7, &live, &word, &flags, &x, &y, &z));
++        CHECK(live && word == 1u && flags == tracked && x == 98304);
+         // A full ALU consumer must see the last captured write, independent
+         // of any later architectural deferred-load writeback.
+         PGXP_PLAIN_ALU(6u, ADDIU(0, 6, 0), 0u, 0u, 0u);

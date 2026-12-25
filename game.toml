@@ -49,15 +49,52 @@ mod_instruction_sites = ["0x800138D8", "0x80013960", "0x800A01D8", "0x800A0188",
   "0x800B1F8C", "0x800B2DD4",
   # 60 fps: player gravity, eye-height easing, run stamina block
   "0x800A0EB0", "0x800A0EA4", "0x800A0D78", "0x800A0C5C", "0x800A0D3C", "0x800A06F4",
+  # 60 fps: object update loop (test of the update pointer, end of the loop)
+  "0x8008791C", "0x80087948",
+  # 60 fps: per-frame counters (HOLD_SITES), weapon glow, stride and turn, room lights, effects
+  "0x800A05B8", "0x800B1C90", "0x800AC0CC", "0x8008F480", "0x800B1170", "0x800B1308", "0x800A0A00", "0x800A0A40",
+  "0x800B0994", "0x800B0998", "0x800B08CC", "0x800B08DC", "0x800A14C4", "0x800A179C", "0x800A1140",
+  "0x80079148", "0x80079224", "0x8009D7C4", "0x8009D8F0",
+  # 60 fps: walking backwards
+  "0x800A08CC", "0x800A0938", "0x800A098C", "0x800A09C0",
+  # level select: rows of the main menu
+  "0x80042BC4",
+  # missing walls: "draw whole or cut" tests of the two level polygon loops
+  "0x8007A7E8", "0x8007A864", "0x8007A8E0", "0x8007A95C", "0x8007A9F0", "0x8007AA84", "0x8007AB18", "0x8007ABAC",
+  "0x8007ADDC", "0x8007AE90", "0x8007AF44", "0x8007AFF8", "0x8007B0C4", "0x8007B190", "0x8007B25C", "0x8007B328",
+  # missing rooms: visibility list of the player's room
+  "0x80079094",
+  # enemy attack sound
+  "0x800A1958",
   # no aim assist: vertical pull add in 0x8008F934
   "0x8008FA00"]
 # CPU perspective projection replaced by the precise-geometry feature.
-mod_function_entry_funcs = ["0x800C1518"]
+# The rest: weapon model animation, held between logic ticks by the 60 fps option.
+mod_function_entry_funcs = ["0x800C1518",
+  # level select: main menu frame, menu setup, front end shutdown
+  "0x8003A7B4", "0x8003A590", "0x80038DC8",
+  # unreleased levels: texture file loader, level geometry setup, briefing choice
+  "0x80075A1C", "0x80078948", "0x800BD0AC",
+  # pause menu level warp: list input, choice
+  "0x800A5E8C", "0x800A5BC0",
+  "0x800B3BFC", "0x800B3F8C", "0x800B44B4", "0x800B4AA4", "0x800B4E98", "0x800B533C", "0x800B587C", "0x800B5D4C", "0x800B7068"]
 
 [runtime]
 window_title = "Codename: Tenka — Recompiled"
 memcard_dir = "saves"
 overlay_cache = true
+# The VSync wait (PsyQ v_wait, 0x80034BD0) skips to the next device event. Audited:
+# 0x80034BF8 counts 0x10(sp) down, its only test is == -1 (timeout, 0x80034C18);
+# 0x80034C44 loops while the VBlank count 0x80036848 is below the target; exit
+# 0x80034C5C. The counter is a private stack slot that nothing else reads.
+idle_skip = true
+idle_skip_store_counters = true
+idle_skip_store_counter_sites = ["0x80034BF8", "0x80034C44"]
+# CdReadSync(0) (0x80020700) polls VSync(-1) until the disc read is done. Audited:
+# it leaves through the sectors left (0x80021BC4, CD interrupt) or two timeouts on
+# the VBlank count (0x80036848), all RAM written by interrupt handlers; VSync(-1)
+# returns before its GPUSTAT/Timer1 reads are used; its stores are unchanged spills.
+idle_skip_poll_sites = ["0x80020728"]
 
 [video]
 renderer = "opengl"
