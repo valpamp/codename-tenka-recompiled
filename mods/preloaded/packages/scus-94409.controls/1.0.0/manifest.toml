@@ -345,3 +345,54 @@ id = "tenka.widescreen.bbox7"
 [[plugin]]
 feature = "widescreen"
 id = "tenka.widescreen.objbox"
+
+# Launcher presets (Mods page). Controls, cheats, level select, window and sound
+# keep the player's choice. A list of values: the first is set unless the
+# player already has one of the others.
+[[preset]]
+id = "playstation"
+name = "PlayStation"
+description = "Closest to the original console: original resolution and dithering, unfiltered textures, wobbling polygons, 4:3 picture, 30 fps and original loading times. Mouse, keyboard and cheat options stay as you set them."
+
+[preset.features]
+framerate-60 = false
+cpu-boost = false
+fast-loading-screens = false
+precise-geometry = false
+no-missing-walls = false
+widescreen = false
+
+[preset.settings]
+"video.internal_resolution" = "1x"
+"video.dithering" = "on"
+"video.texture_filtering" = "nearest"
+"video.texture_lod" = "off"
+"video.anisotropic_filtering" = "1"
+"video.antialiasing_mode" = "off"
+"video.fmv_filter" = "nearest"
+"video.geometry_correction" = "false"
+"video.perspective_texturing" = "false"
+
+[[preset]]
+id = "enhanced"
+name = "Enhanced"
+description = "Everything on: high resolution, smooth textures, steady geometry, widescreen, 60 fps and fast loading. 60 fps is experimental and needs a fast PC. A higher resolution you chose is kept. Mouse, keyboard and cheat options stay as you set them."
+
+[preset.features]
+framerate-60 = true
+cpu-boost = false
+fast-loading-screens = true
+precise-geometry = true
+no-missing-walls = true
+widescreen = true
+
+[preset.settings]
+"video.internal_resolution" = ["4x", "5x", "6x", "7x", "8x", "9x", "10x", "11x", "12x", "13x", "14x", "15x", "16x", "1080p", "1440p", "4k", "5k", "8k", "display"]
+"video.dithering" = "fine"
+"video.texture_filtering" = "stable"
+"video.texture_lod" = "mipmap"
+"video.anisotropic_filtering" = "16"
+"video.antialiasing_mode" = "fxaa_hq"
+"video.fmv_filter" = "bicubic"
+"video.geometry_correction" = "true"
+"video.perspective_texturing" = "true"

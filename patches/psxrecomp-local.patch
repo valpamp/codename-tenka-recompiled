@@ -73,11 +73,47 @@ index 59a5b5d5..b631638e 100644
  
      // antialiasing: when true the present path uses linear filtering when
      // scaling the framebuffer to the window (smooths the supersample
+diff --git a/runtime/include/launcher_presets.h b/runtime/include/launcher_presets.h
+new file mode 100644
+index 00000000..9ad299b7
+--- /dev/null
++++ b/runtime/include/launcher_presets.h
+@@ -0,0 +1,22 @@
++#pragma once
++/* Presets a title's mod manifest offers in the launcher's Mods page
++ * ([[preset]]; launcher_player_settings.inc applies them). A preset names the
++ * features it switches and the player settings it sets; everything else keeps
++ * the player's choice. */
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace PSXRecompV4 {
++struct ModPreset {
++    std::string package_id;
++    std::string id;
++    std::string name;
++    std::string description;
++    /* Feature id of the same package -> on or off. */
++    std::vector<std::pair<std::string, bool>> features;
++    /* Player setting ("video.dithering") -> accepted values. The first is
++     * applied unless the player's value is already one of them. */
++    std::vector<std::pair<std::string, std::vector<std::string>>> settings;
++};
++}
 diff --git a/runtime/include/mod_packages.h b/runtime/include/mod_packages.h
-index f038c09b..d8b2e5be 100644
+index f038c09b..62bcebc7 100644
 --- a/runtime/include/mod_packages.h
 +++ b/runtime/include/mod_packages.h
-@@ -91,6 +91,10 @@ struct ModFeature {
+@@ -2,6 +2,7 @@
+ 
+ #include "mod_plugins.h"
+ 
++#include "launcher_presets.h"
+ #include <cstdint>
+ #include <filesystem>
+ #include <functional>
+@@ -91,6 +92,10 @@ struct ModFeature {
      /* Manifest `quick`: offered in the launcher's Quick Mods card by default.
       * The player's own choice (state.toml [quick_mods]) overrides it. */
      bool quick = false;
@@ -88,6 +124,14 @@ index f038c09b..d8b2e5be 100644
      /* Derived at parse: every contribution of this feature is a
       * netplay = "host_only" plugin (ModPlugin::netplay_host_only). Such a
       * feature changes only this machine's presentation, audio output or host
+@@ -344,6 +349,7 @@ struct ModPackage {
+     std::vector<ModFeature> features;
+     std::vector<ModOption> options;
+     std::vector<ModConstraint> constraints;
++    std::vector<ModPreset> presets;   /* [[preset]]: launcher recipes */
+     std::vector<ModFeatureRequirement> requirements;
+     std::vector<ModPatch> patches;
+     std::vector<ModOverlay> overlays;
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
 index 09f07129..2f0f9f84 100644
 --- a/runtime/include/mod_plugins.h
@@ -154,6 +198,19 @@ index 09f07129..2f0f9f84 100644
  
  /*
   * Register a C plugin before main() on the compilers supported by the runtime.
+diff --git a/runtime/include/mod_runtime.h b/runtime/include/mod_runtime.h
+index b973d45b..c489a3fe 100644
+--- a/runtime/include/mod_runtime.h
++++ b/runtime/include/mod_runtime.h
+@@ -110,6 +110,8 @@ bool mod_runtime_read_disc_file_sectors(const std::string& path, uint32_t max_by
+ 
+ #if defined(RECOMP_LAUNCHER)
+ const ::RecompLauncherCModProvider* mod_runtime_launcher_provider();
++/* Presets of the selected packages, in catalog order. */
++std::vector<ModPreset> mod_runtime_launcher_presets();
+ /* [runtime] hide_hidden_mod_features: the launcher never presents a hidden
+  * feature (recomp-ui RecompLauncherCModProvider::hide_hidden_features). */
+ void mod_runtime_set_hide_hidden_features(bool hide);
 diff --git a/runtime/include/overlay_api.h b/runtime/include/overlay_api.h
 index 2fefef87..95180290 100644
 --- a/runtime/include/overlay_api.h
@@ -497,6 +554,105 @@ index 44e37658..5093e0d8 100644
  #if PSX_RECORD_GUEST_LATENCY
      const uint32_t new_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
      if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
+diff --git a/runtime/src/launcher_player_settings.inc b/runtime/src/launcher_player_settings.inc
+index b5d76ea6..d9b1b97a 100644
+--- a/runtime/src/launcher_player_settings.inc
++++ b/runtime/src/launcher_player_settings.inc
+@@ -245,6 +245,81 @@ const char* player_settings_error(void* context) {
+     if (!s_player_settings_error.empty()) return s_player_settings_error.c_str();
+     return s_player_settings_original->last_error?s_player_settings_original->last_error(context):"";
+ }
++/* Title presets ([[preset]] in a mod manifest). They go through the same
++ * calls as the player's own clicks. */
++std::vector<PSXRecompV4::ModPreset> s_launcher_presets;
++std::map<std::string,bool> preset_feature_states(void* context,const std::string& package) {
++    std::map<std::string,bool> states;
++    RecompLauncherCModFeature feature{};
++    const int count=s_player_settings_original->feature_count(context);
++    for (int i=0;i<count;++i)
++        if (s_player_settings_original->feature_get(context,i,&feature) && package==feature.package_id)
++            states[feature.id]=feature.enabled!=0;
++    return states;
++}
++bool preset_setting_matches(const std::vector<std::string>& accepted,const std::string& value) {
++    return std::find(accepted.begin(),accepted.end(),value)!=accepted.end();
++}
++const char* preset_setting_page(const PlayerSpec& spec) {
++    for (const auto& page:kPlayerSettingsPages) if (!std::strcmp(page.page,spec.page)) return page.id;
++    return "";
++}
++int preset_count(void*) { return (int)s_launcher_presets.size(); }
++int preset_get(void*,int index,RecompLauncherCModPreset* out) {
++    if (!out || index<0 || index>=(int)s_launcher_presets.size()) return 0;
++    const auto& preset=s_launcher_presets[(size_t)index];
++    *out={};
++    std::snprintf(out->id,sizeof out->id,"%s",preset.id.c_str());
++    std::snprintf(out->name,sizeof out->name,"%s",preset.name.c_str());
++    std::snprintf(out->description,sizeof out->description,"%s",preset.description.c_str());
++    return 1;
++}
++const char* preset_current(void* context,const RecompLauncherCSettings*) {
++    for (const auto& preset:s_launcher_presets) {
++        const auto states=preset_feature_states(context,preset.package_id);
++        bool match=true;
++        for (const auto& [id,on]:preset.features) {
++            const auto found=states.find(id);
++            match=match && found!=states.end() && found->second==on;
++        }
++        for (const auto& [id,accepted]:preset.settings) match=match && preset_setting_matches(accepted,s_player_setting_values[id]);
++        if (match) return preset.id.c_str();
++    }
++    return "";
++}
++int preset_apply(void* context,const char* id,RecompLauncherCSettings*) {
++    const PSXRecompV4::ModPreset* preset=nullptr;
++    for (const auto& item:s_launcher_presets) if (id && item.id==id) preset=&item;
++    if (!preset) { s_player_settings_error="Unknown preset."; return 0; }
++    const auto features=preset_feature_states(context,preset->package_id);
++    const auto settings=s_player_setting_values;
++    const auto set=[&](const std::string& setting,const std::string& value) {
++        const auto* spec=player_setting_named(setting.c_str());
++        if (!spec) { s_player_settings_error="The preset names an unknown setting."; return false; }
++        return player_settings_set(context,kPlayerSettingsPackage,preset_setting_page(*spec),setting.c_str(),value.c_str())!=0;
++    };
++    bool ok=true;
++    for (const auto& [feature,on]:preset->features) {
++        const auto found=features.find(feature);
++        if (ok && found!=features.end())
++            ok=player_settings_enable(context,preset->package_id.c_str(),feature.c_str(),on)!=0;
++    }
++    for (const auto& [setting,accepted]:preset->settings)
++        if (ok && !preset_setting_matches(accepted,s_player_setting_values[setting])) ok=set(setting,accepted.front());
++    if (ok) return 1;
++    /* All or nothing: put back what the player had. */
++    const std::string error=player_settings_error(context);
++    for (const bool on:{false,true}) for (const auto& [feature,unused]:preset->features) {
++        const auto found=features.find(feature);
++        if (found!=features.end() && found->second==on) player_settings_enable(context,preset->package_id.c_str(),feature.c_str(),on);
++    }
++    for (const auto& [setting,unused]:preset->settings) {
++        const auto before=settings.find(setting);
++        if (before!=settings.end() && s_player_setting_values[setting]!=before->second) set(setting,before->second);
++    }
++    s_player_settings_error=error.empty()?"The preset could not be applied.":error;
++    return 0;
++}
+ const RecompLauncherCModProvider* player_settings_provider(const RecompLauncherCModProvider* original) {
+     if (!original || !original->feature_count || !original->feature_get ||
+         !original->feature_option_get || !original->feature_set_option || !original->feature_enable) return original;
+@@ -257,6 +332,12 @@ const RecompLauncherCModProvider* player_settings_provider(const RecompLauncherC
+     s_player_settings_provider.feature_set_option=player_settings_set;
+     s_player_settings_provider.feature_enable=player_settings_enable;
+     s_player_settings_provider.last_error=player_settings_error;
++    if (!s_launcher_presets.empty()) {
++        s_player_settings_provider.preset_count=preset_count;
++        s_player_settings_provider.preset_get=preset_get;
++        s_player_settings_provider.preset_current=preset_current;
++        s_player_settings_provider.preset_apply=preset_apply;
++    }
+     return &s_player_settings_provider;
+ }
+ }
 diff --git a/runtime/src/local_mouse_policy.cpp b/runtime/src/local_mouse_policy.cpp
 index 69ca34f4..f36e4757 100644
 --- a/runtime/src/local_mouse_policy.cpp
@@ -617,7 +773,7 @@ index efbde12c..6b48e87d 100644
      return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
  }
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index eaf7625c..94a49d03 100644
+index eaf7625c..f891032f 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
@@ -856,7 +1012,41 @@ index eaf7625c..94a49d03 100644
          const int catchup_audio_sink = sdl_audio_catchup_sink(
              accelerated_audio_sink || fmv_skip_active);
          sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
-@@ -20885,6 +21013,7 @@ int main(int argc, char** argv) {
+@@ -15754,9 +15882,14 @@ namespace {
+     }
+ 
+ #include "launcher_player_settings.inc"
++/* The mod list the launcher shows: packages, player settings and presets. */
++static const RecompLauncherCModProvider* launcher_mod_provider(void) {
++    s_launcher_presets = PSXRecompV4::mod_runtime_launcher_presets();
++    return player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
++}
+ 
+     static const RecompLauncherCModProvider* ae_mod_provider(void) {
+-        return player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
++        return launcher_mod_provider();
+     }
+ 
+     static int ae_mod_package_get_by_id(const char* id,
+@@ -19140,7 +19273,7 @@ namespace {
+ #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
+         gi->card_manager = psx_card_manager::launcher_service();
+ #endif
+-        gi->mods = player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
++        gi->mods = launcher_mod_provider();
+         gi->bios_verify = ae_bios_verify;
+ #if PSX_BOARD_EXTERNAL
+         if (s_board_inputs) {
+@@ -19555,7 +19688,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
+     gi.num_renderers = g_launcher_vulkan_available ? 3 : 2;
+     gi.has_render_pipeline = 1;
+     gi.has_vsync = 1;
+-    gi.mods = player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
++    gi.mods = launcher_mod_provider();
+ #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
+     /* The same lobby the pre-game launcher drives, so the menu can host/join. */
+     gi.netplay_supported = g_lnch_netplay_available ? 1 : 0;
+@@ -20885,6 +21018,7 @@ int main(int argc, char** argv) {
              g_title_scale = g_video_scale;
              g_video_dynres_min   = gc.runtime.video_dynamic_resolution_min;
              g_title_resolution.dynamic_resolution_min = g_video_dynres_min;
@@ -864,7 +1054,7 @@ index eaf7625c..94a49d03 100644
              if (gc.runtime.video_window_width > 0) {
                  g_video_win_w = gc.runtime.video_window_width;
              }
-@@ -22195,6 +22324,11 @@ int main(int argc, char** argv) {
+@@ -22195,6 +22329,11 @@ int main(int argc, char** argv) {
              std::string assets_dir_str = exe_dir_from_argv(argv[0]).string();
              /* Same keybinds.ini / config.ini the runtime reads — never cwd. */
              ae_rui_set_sidecar_paths(argv[0]);
@@ -876,7 +1066,7 @@ index eaf7625c..94a49d03 100644
              /* A CLI --disc must seed the launcher's initial disc. Without this,
               * the override suppresses the remembered settings/disc.cfg pick (the
               * has_disc_path gate above) while contributing nothing itself, so the
-@@ -22987,6 +23121,7 @@ int main(int argc, char** argv) {
+@@ -22987,6 +23126,7 @@ int main(int argc, char** argv) {
              policy = ModControllerPresentationPolicy{};
          g_mod_load_wall_multiplier = -1;
          g_mod_load_release_frames = -1;
@@ -885,7 +1075,7 @@ index eaf7625c..94a49d03 100644
          g_mod_disc_instant_rate = -1;
          g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
 diff --git a/runtime/src/mod_packages.cpp b/runtime/src/mod_packages.cpp
-index e33a8f67..9ea9e14f 100644
+index e33a8f67..07d0b621 100644
 --- a/runtime/src/mod_packages.cpp
 +++ b/runtime/src/mod_packages.cpp
 @@ -2013,6 +2013,9 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
@@ -898,7 +1088,7 @@ index e33a8f67..9ea9e14f 100644
                  if (v.contains("vsync")) {
                      if (out.format_version < 11)
                          throw std::runtime_error(
-@@ -2245,6 +2248,11 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
+@@ -2245,6 +2248,41 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                  out.resources.push_back(std::move(resource));
              }
          }
@@ -907,10 +1097,40 @@ index e33a8f67..9ea9e14f 100644
 +                if (other == feature.id || !find_feature(out, other))
 +                    throw std::runtime_error(
 +                        "exclusive_with references an unknown feature");
++        if (cfg.contains("preset")) {
++            for (const toml::value& v : toml::find(cfg, "preset").as_array()) {
++                ModPreset preset;
++                preset.package_id = out.id;
++                preset.id = toml::find<std::string>(v, "id");
++                preset.name = toml::find<std::string>(v, "name");
++                preset.description = v.contains("description")
++                    ? toml::find<std::string>(v, "description") : "";
++                if (!valid_id(preset.id)) throw std::runtime_error("invalid preset id");
++                if (v.contains("features"))
++                    for (const auto& [id, on] : toml::find(v, "features").as_table()) {
++                        if (!find_feature(out, id))
++                            throw std::runtime_error("preset names an unknown feature: " + id);
++                        preset.features.emplace_back(id, toml::get<bool>(on));
++                    }
++                if (v.contains("settings"))
++                    for (const auto& [id, value] : toml::find(v, "settings").as_table()) {
++                        auto values = value.is_array()
++                            ? toml::get<std::vector<std::string>>(value)
++                            : std::vector<std::string>{toml::get<std::string>(value)};
++                        if (values.empty())
++                            throw std::runtime_error("preset setting has no value: " + id);
++                        preset.settings.emplace_back(id, std::move(values));
++                    }
++                /* Switch off before on: exclusive features. */
++                std::stable_sort(preset.features.begin(), preset.features.end(),
++                    [](const auto& a, const auto& b) { return a.second < b.second; });
++                out.presets.push_back(std::move(preset));
++            }
++        }
          if (cfg.contains("constraint")) {
              if (out.format_version < 3)
                  throw std::runtime_error(
-@@ -3533,6 +3541,19 @@ bool ModPackageManager::set_feature_enabled(const std::string& package_id,
+@@ -3533,6 +3571,19 @@ bool ModPackageManager::set_feature_enabled(const std::string& package_id,
          if (!apply_feature_requirements(
                  *package, package_selection, feature_id, visiting, error))
              return false;
@@ -930,6 +1150,26 @@ index e33a8f67..9ea9e14f 100644
      }
      set_feature_selected(package_selection, feature_id, enabled);
      if (!enabled)
+diff --git a/runtime/src/mod_runtime.cpp b/runtime/src/mod_runtime.cpp
+index aa493f7f..53cd2566 100644
+--- a/runtime/src/mod_runtime.cpp
++++ b/runtime/src/mod_runtime.cpp
+@@ -3218,6 +3218,15 @@ const std::filesystem::path& mod_runtime_effective_disc_path() {
+ }
+ 
+ #if defined(RECOMP_LAUNCHER)
++std::vector<ModPreset> mod_runtime_launcher_presets() {
++    std::vector<ModPreset> result;
++    for (const auto& [id, versions] : state().manager.packages()) {
++        if (const ModPackage* selected = selected_package(id))
++            result.insert(result.end(), selected->presets.begin(), selected->presets.end());
++    }
++    return result;
++}
++
+ const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
+ #if defined(RECOMP_LAUNCHER_HAS_QUICK_MODS)
+     provider.feature_set_quick = provider_feature_set_quick;
 diff --git a/runtime/src/overlay_loader.c b/runtime/src/overlay_loader.c
 index b1dfea61..e520bed7 100644
 --- a/runtime/src/overlay_loader.c
@@ -1893,10 +2133,10 @@ index ce98687d..a03cb10b 100644
      }
      policy.reset();host.hold_conflict=false;capture_ok=false;CHECK(acquire());CHECK(!policy.captured());
 diff --git a/runtime/tests/test_mod_packages.cpp b/runtime/tests/test_mod_packages.cpp
-index 91f61386..179e54e0 100644
+index 91f61386..c8c70b3a 100644
 --- a/runtime/tests/test_mod_packages.cpp
 +++ b/runtime/tests/test_mod_packages.cpp
-@@ -355,6 +355,31 @@ int main() {
+@@ -355,6 +355,42 @@ int main() {
                plugin_resolution.plugins[0].package_id == "plugin.mod" &&
                plugin_resolution.plugins[0].feature_id == "vblank",
            "enabled trusted plugin must resolve with feature ownership");
@@ -1911,7 +2151,11 @@ index 91f61386..179e54e0 100644
 +               "[[feature]]\nid = \"slow\"\nname = \"Slow\"\n"
 +               "[[feature]]\nid = \"fast\"\nname = \"Fast\"\n"
 +               "exclusive_with = [\"slow\"]\n"
-+               "[[feature]]\nid = \"other\"\nname = \"Other\"\n");
++               "[[feature]]\nid = \"other\"\nname = \"Other\"\n"
++               "[[preset]]\nid = \"all\"\nname = \"All\"\n"
++               "[preset.features]\nfast = true\nslow = false\n"
++               "[preset.settings]\n\"video.dithering\" = \"fine\"\n"
++               "\"video.internal_resolution\" = [\"4x\", \"8x\"]\n");
 +    check(reload.scan(&error), error.c_str());
 +    const auto on = [&](const char* id) { return reload.feature_enabled("exclusive.mod", id); };
 +    const auto set = [&](const char* id, bool value) {
@@ -1925,6 +2169,13 @@ index 91f61386..179e54e0 100644
 +    set("slow", false);
 +    check(!on("slow") && !on("fast"), "turning one off must not turn the other on");
 +    set("other", false);
++    {
++        const auto& presets = reload.selected_package("exclusive.mod")->presets;
++        check(presets.size() == 1 && presets[0].package_id == "exclusive.mod" &&
++                  presets[0].features.size() == 2 && !presets[0].features[0].second &&
++                  presets[0].features[1].first == "fast" && presets[0].settings.size() == 2,
++              "a preset must keep its features (off first) and settings");
++    }
      const std::string plugin_fingerprint = plugin_resolution.fingerprint;
      check(reload.set_feature_enabled(
                "plugin.mod", "vblank", false, &error), error.c_str());
@@ -1983,10 +2234,85 @@ index e6ad7b7b..18a70e8e 100644
          // A full ALU consumer must see the last captured write, independent
          // of any later architectural deferred-load writeback.
          PGXP_PLAIN_ALU(6u, ADDIU(0, 6, 0), 0u, 0u, 0u);
+diff --git a/runtime/tests/test_player_settings_provider.cpp b/runtime/tests/test_player_settings_provider.cpp
+index a22cfaef..babc4c8c 100644
+--- a/runtime/tests/test_player_settings_provider.cpp
++++ b/runtime/tests/test_player_settings_provider.cpp
+@@ -2,6 +2,7 @@
+ #include "player_settings.h"
+ #include "recomp_launcher.h"
+ #include "host_enhancements.h"
++#include "launcher_presets.h"
+ #include "video_texture_filter.h"
+ #include <map>
+ #include <sstream>
+@@ -54,6 +55,44 @@ static int no_option(void*,const char*,const char*,int,RecompLauncherCModOption*
+ static int no_set(void*,const char*,const char*,const char*,const char*) { return 0; }
+ static int no_enable(void*,const char*,const char*,int) { return 0; }
+ 
++/* A title package with three features, for the presets. "stuck" refuses to
++ * switch on. */
++static std::map<std::string,bool> s_fake={{"fast",false},{"wide",false},{"mouse",true},{"stuck",false}};
++static int fake_count(void*) { return (int)s_fake.size(); }
++static int fake_get(void*,int index,RecompLauncherCModFeature* out) {
++    if (index<0 || index>=(int)s_fake.size()) return 0;
++    auto it=s_fake.begin(); std::advance(it,index); *out={};
++    std::snprintf(out->package_id,sizeof out->package_id,"title"); std::snprintf(out->id,sizeof out->id,"%s",it->first.c_str());
++    out->enabled=it->second; return 1;
++}
++static int fake_enable(void*,const char*,const char* id,int on) { if (on && !std::strcmp(id,"stuck")) return 0; s_fake[id]=on!=0; return 1; }
++static void check_presets(const std::filesystem::path& path) {
++    RecompLauncherCModProvider title{};
++    title.feature_count=fake_count; title.feature_get=fake_get; title.feature_enable=fake_enable;
++    title.feature_option_get=no_option; title.feature_set_option=no_set;
++    s_launcher_presets.clear();
++    assert(!player_settings_provider(&title)->preset_count);   /* no presets: no picker */
++    s_launcher_presets={
++        {"title","old","Old","",{{"fast",false},{"wide",false}},{{"video.dithering",{"on"}},{"video.internal_resolution",{"1x"}}}},
++        {"title","new","New","",{{"fast",true},{"wide",true}},{{"video.dithering",{"fine"}},{"video.internal_resolution",{"4x","1440p"}}}},
++        {"title","bad","Bad","",{{"fast",false},{"stuck",true}},{{"video.dithering",{"on"}}}},
++        {"title","bad2","Bad","",{{"fast",false}},{{"video.dithering",{"nonsense"}}}}};
++    const auto* p=player_settings_provider(&title);
++    const auto current=[&] { return std::string(p->preset_current(p->ctx,nullptr)); };
++    const auto saved=[&](const char* id) { return PSXRecompV4::load_user_settings(path).extra_player_settings[id]; };
++    assert(p->preset_count(p->ctx)==4);
++    assert(p->preset_apply(p->ctx,"new",nullptr) && current()=="new" && s_fake["fast"] && s_fake["wide"] && s_fake["mouse"]);
++    assert(saved("video.dithering")=="fine" && saved("video.internal_resolution")=="4x");
++    assert(p->feature_set_option(p->ctx,kPlayerSettingsPackage,"display","video.internal_resolution","1440p"));
++    assert(current()=="new" && p->preset_apply(p->ctx,"new",nullptr) && saved("video.internal_resolution")=="1440p");
++    assert(!p->preset_apply(p->ctx,"bad",nullptr) && s_fake["fast"] && !s_fake["stuck"] && current()=="new");
++    assert(!p->preset_apply(p->ctx,"bad2",nullptr) && s_fake["fast"] && saved("video.dithering")=="fine" && current()=="new");
++    assert(!p->preset_apply(p->ctx,"missing",nullptr) && !p->preset_apply(p->ctx,nullptr,nullptr));
++    assert(p->preset_apply(p->ctx,"old",nullptr) && current()=="old" && !s_fake["fast"] && s_fake["mouse"] && saved("video.internal_resolution")=="1x");
++    s_fake["wide"]=true; assert(current().empty());
++    s_launcher_presets.clear();
++}
++
+ int main() {
+     const auto path=std::filesystem::temp_directory_path()/
+         ("player-settings-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".toml");
+@@ -292,6 +331,8 @@ int main() {
+         try { (void)PSXRecompV4::load_game_config(game_path); } catch(const std::exception&) { threw=true; }
+         assert(threw);
+     }
++    player_settings_configure(path,player_settings_baseline(false,false,false,100,"cards"));
++    check_presets(path);
+     puts("PASS:36 actual provider edits -> TOML load -> startup owners; bounds/old snapshot/stub preservation");
+     return 0;
+ }
 diff --git a/tools/mod_package_images.py b/tools/mod_package_images.py
-index a4348172..23178a6c 100644
+index a4348172..0a5cec6c 100644
 --- a/tools/mod_package_images.py
 +++ b/tools/mod_package_images.py
+@@ -49,7 +49,7 @@ MANIFEST_KEYS = {'format_version', 'id', 'version', 'name', 'author', 'descripti
+                  'target', 'feature', 'option', 'plugin', 'patch', 'overlay', 'requirement',
+                  # Presentation / release metadata the runtime parses
+                  # (mod_packages.cpp); it never changes the image.
+-                 'channel'}
++                 'channel', 'preset'}
+ CONDITION_KEYS = {'when', 'when_option', 'when_value'}
+ SECTION_KEYS = {
+     'patch': {'feature', 'target', 'address', 'offset', 'expected', 'replace'} | CONDITION_KEYS,
 @@ -59,7 +59,7 @@ SECTION_KEYS = {
      # author / hidden / channel are launcher presentation and release
      # filtering (mod_packages.cpp parse); they never change the image.

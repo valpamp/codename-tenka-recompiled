@@ -92,10 +92,10 @@ This port is not perfect: see [Known issues](#known-issues) and
    widescreen, the modern controls, and the graphics settings that remove the
    wobbling polygons and swimming textures.
    The game fills the screen; to play in a window, set *Fullscreen* to **Off**
-   there and pick a *Window size*. For the original
-   PlayStation look, set *Dithering* to **On** and *Texture filtering* to
-   **Nearest**.
-5. Press Play. Click inside the game window to capture the mouse.
+   there and pick a *Window size*.
+5. Optionally pick a [preset](#presets): the original PlayStation look, or
+   everything on.
+6. Press Play. Click inside the game window to capture the mouse.
 
 **Upgrading from 0.1.1:** unpack the new version over the old folder. Your
 memory-card saves, settings and keys are kept. Because your old key file is
@@ -151,6 +151,34 @@ panel, choose the item, and use it with the fire button.
 **Gamepads** work with the original PlayStation layout (d-pad to move and
 turn). There is no analogue-stick aiming yet, and gamepad play has not been
 tested.
+
+## Presets
+
+**Mods → Preset** in the launcher changes the picture and performance options
+in one go (**new**):
+
+| | PlayStation | Enhanced |
+|---|---|---|
+| Internal resolution | Original | High (4x; a higher one you chose is kept) |
+| Dithering and texture filtering | Original look | Smooth |
+| Geometry fixes, missing walls and floors | Off | On |
+| Widescreen | Off (4:3) | On |
+| Frame rate | Original 30 fps | 60 fps (experimental, needs a fast PC) |
+| Loading screens | Original speed | Fast |
+
+![The same room with the PlayStation preset (left) and the Enhanced preset (right)](docs/screenshots/09-presets.png)
+
+*The same room with the PlayStation preset (left) and the Enhanced preset
+(right).*
+
+A new installation starts like *Enhanced*, but at 30 fps. The menu then shows
+*Custom*, as it does whenever your options match neither preset. Presets leave
+the controls, cheats, level select, sound and full-screen setting as you have
+them, and you can still change every option afterwards.
+
+The *Faithful* and *Best* buttons under **Settings → Display** come with the
+launcher. They only change the picture settings, not widescreen, 60 fps or the
+other Tenka options, so use the presets above instead.
 
 ## All options
 
