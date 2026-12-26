@@ -349,10 +349,45 @@ PSX_MOD_CONSTRUCTOR(register_tenka_diagonal) {
  * VSync callback, 0x800111FC(0) removes it. All loads run under it: overlays,
  * front end, levels. The callback's slot in libetc's table tells whether it is
  * up. Meanwhile the emulation runs as fast as the PC allows; the game's own
- * view of time and of the CD drive does not change. */
+ * view of time and of the CD drive does not change.
+ *
+ * Memory card waits get the same treatment. Before the bars of the main menu
+ * slide in, 0x80018A74 has the BIOS read the whole card directory and waits
+ * for it, picture frozen: 1.3 s, as on the console. The BIOS moves a sector
+ * every few refreshes, so a run of card commands close together means the game
+ * is waiting for the card. A single status check does not count.
+ *
+ * The Tenka logo (skip-logo) is LEGAL.BIN, a program of its own that only shows
+ * the picture for a fixed time; it is raced through as well. */
 #define VSYNC_CALLBACK   0x80036828u
 #define LOADING_DRAW     0x80010CD8u
 #define LOADING_DRAW_W   0x27BDFF70u   /* addiu sp, sp, -0x90 */
+
+#define CARD_GAP         8     /* refreshes without a command that end a run */
+#define LEGAL_W0         0x3C028002u   /* first two words at 0x80036888 */
+#define LEGAL_W1         0x84429DB0u
+enum { RACE_LOADING = 1, RACE_LOGO = 2 };
+
+/* Several features share the runtime's one switch. */
+static void race(int who, int on) {
+    static int set;
+    set = on ? set | who : set & ~who;
+    psx_mod_set_loading_window(set & RACE_LOGO ? PSX_MOD_LOADING_HIDDEN : set != 0);
+}
+
+static int card_wait(void) {
+    static uint32_t last;
+    static int quiet = CARD_GAP, run;
+    const uint32_t now = psx_mod_memcard_commands();
+    if (now != last) {
+        run = quiet < CARD_GAP ? run + 1 : 1;
+        quiet = 0;
+    } else if (quiet < CARD_GAP && ++quiet == CARD_GAP) {
+        run = 0;
+    }
+    last = now;
+    return run >= 2;
+}
 
 static void loading_vblank(void) {
     const int on = psx_mod_read_word(VSYNC_CALLBACK) == LOADING_DRAW &&
@@ -361,10 +396,18 @@ static void loading_vblank(void) {
     if (on) psx_mod_counter_add("loading.vblanks", 1);
     if (on && !was) psx_mod_counter_add("loading.screens", 1);
     was = on;
-    psx_mod_set_loading_window(on);
+    const int card = card_wait();
+    if (card) psx_mod_counter_add("loading.card_vblanks", 1);
+    race(RACE_LOADING, on || card);
+}
+
+static void logo_vblank(void) {
+    race(RACE_LOGO, psx_mod_read_word(0x80036888u) == LEGAL_W0 &&
+                    psx_mod_read_word(0x8003688Cu) == LEGAL_W1);
 }
 PSX_MOD_CONSTRUCTOR(register_tenka_loading) {
     (void)psx_mod_register_vblank_plugin("tenka.loading", loading_vblank);
+    (void)psx_mod_register_vblank_plugin("tenka.skiplogo", logo_vblank);
 }
 
 /* ---- FMV skipping ----
@@ -1181,17 +1224,59 @@ static void widescreen_activate(void) {
  * some corner X > 0 (bgtz chain, last test blez) and some corner X < width
  * (width loaded at 0x8007B780, widened by game.toml clip_edge_x_load_sites).
  * Before each left-edge branch add the live widescreen margin to the tested X,
- * so the test reads X > -margin. Identity at 4:3 (margin 0). */
+ * so the test reads X > -margin. Identity at 4:3 (margin 0).
+ * The box is the doorway a room is seen through. Where part of it is behind the
+ * camera the GTE's X is meaningless, so doorways beside the player passed the
+ * test and their rooms were painted over the wall that hides them. The original
+ * picture ends just before that; the wide one showed floors and walls of other
+ * rooms at its edges. bbox_outside_view therefore tests the box against the
+ * edges of the wide view in camera space, where corners behind the camera count
+ * correctly. It only says yes when no part of the box can be on the screen. */
 static const uint32_t BBOX_LEFT_SITES[8][2] = {
     {0x8007B6DCu, 0x1C400023u}, {0x8007B6ECu, 0x1C40001Fu},
     {0x8007B6FCu, 0x1C40001Bu}, {0x8007B70Cu, 0x1C400017u},
     {0x8007B71Cu, 0x1C400013u}, {0x8007B734u, 0x1C40000Du},
     {0x8007B74Cu, 0x1C400007u}, {0x8007B764u, 0x18400002u},
 };
+#define BBOX_SPARE     150           /* the game widens every box by this too */
+#define BBOX_SCREEN_W  0x80019E0Au
+
+static int bbox_outside_view(const struct CPUState* cpu, int32_t m) {
+    const uint32_t* c = cpu->gte_ctrl;
+    const int64_t r11 = (int16_t)c[0], r12 = (int16_t)(c[0] >> 16), r13 = (int16_t)c[1];
+    const int64_t r31 = (int16_t)c[3], r32 = (int16_t)(c[3] >> 16), r33 = (int16_t)c[4];
+    const int64_t h = (uint16_t)c[26], centre = (int32_t)c[24] >> 16;
+    const int64_t left = centre + m + 8;    /* a few pixels to spare on both sides */
+    const int64_t right = centre - (int16_t)psx_mod_read_half(BBOX_SCREEN_W) - m - 8;
+    /* The list entry (s16 x y z pad, twice): the caller's s3, saved by the test.
+     * The game ignores its heights and takes the doorway as endlessly high; with
+     * the camera pitched such a column always reaches into the view. */
+    const uint32_t box = psx_mod_read_word(cpu->gpr[29] + 0x7Cu);
+    int behind = 1, off_left = 1, off_right = 1;
+    if (box < 0x80010000u || box >= 0x80200000u || (box & 1u)) return 0;
+    for (uint32_t i = 0; i < 8u; i++) {
+        const int64_t x = (int16_t)psx_mod_read_half(box + ((i & 1u) ? 8u : 0u)) + ((i & 1u) ? BBOX_SPARE : -BBOX_SPARE);
+        const int64_t y = (int16_t)psx_mod_read_half(box + ((i & 2u) ? 10u : 2u)) + ((i & 2u) ? BBOX_SPARE : -BBOX_SPARE);
+        const int64_t z = (int16_t)psx_mod_read_half(box + ((i & 4u) ? 12u : 4u)) + ((i & 4u) ? BBOX_SPARE : -BBOX_SPARE);
+        const int64_t vx = (((int64_t)(int32_t)c[5] << 12) + r11 * x + r12 * y + r13 * z) >> 12;
+        const int64_t vz = (((int64_t)(int32_t)c[7] << 12) + r31 * x + r32 * y + r33 * z) >> 12;
+        if (vz > 0) behind = 0;
+        if (vx * h + left * vz > 0) off_left = 0;
+        if (vx * h + right * vz < 0) off_right = 0;
+    }
+    return behind || off_left || off_right;
+}
+
 static void bbox_left_widen(struct CPUState* cpu, uint32_t address) {
-    (void)address;
+    static int outside;
     const int32_t m = psx_mod_widescreen_x_margin();
-    if (m > 0) cpu->gpr[2] = (uint32_t)((int32_t)cpu->gpr[2] + m);
+    if (m <= 0) return;
+    if (address == BBOX_LEFT_SITES[0][0]) {    /* always the first test of a box */
+        outside = bbox_outside_view(cpu, m);
+        psx_mod_counter_add(outside ? "widescreen.doorway_out" : "widescreen.doorway_in", 1);
+    }
+    /* X <= 0 at all eight tests makes the game drop the box. */
+    cpu->gpr[2] = outside ? 0u : (uint32_t)((int32_t)cpu->gpr[2] + m);
 }
 
 /* Second 8-corner box test inside 0x800C0004 (object visibility, called from
@@ -1215,6 +1300,30 @@ static void objbox_left_widen(struct CPUState* cpu, uint32_t address) {
         }
 }
 
+/* Under water the picture is tinted by one see-through diamond per draw buffer:
+ * top (128,-240), bottom (128,480), left and right corners at x -128 and 384
+ * that sway up and down. That just covers 256 pixels; in the wide picture its
+ * slanted edges left the outer screen corners untinted and black. The frame-end
+ * VSync call comes after the diamond is built and before the frame is drawn:
+ * move the two corners out in proportion. The checks also make it a one-time
+ * change for a packet that is not rebuilt. */
+static void widescreen_water(struct CPUState* cpu, uint32_t address) {
+    static const uint32_t packets[2] = {0x80037700u, 0x80037724u};
+    int32_t out = 2 * psx_mod_widescreen_x_margin();
+    (void)address;
+    if (out <= 0 || cpu->gpr[31] != 0x800868C4u) return;    /* the frame-end call */
+    if (out > 250) out = 250;                               /* the GPU drops anything 1024 wide */
+    for (int i = 0; i < 2; i++) {
+        const uint32_t p = packets[i];
+        if ((psx_mod_read_word(p + 4u) >> 24) != 0x3Au || psx_mod_read_word(p + 8u) != 0xFF100080u ||
+            psx_mod_read_word(p + 0x20u) != 0x01E00080u || psx_mod_read_half(p + 0x10u) != 0xFF80u ||
+            psx_mod_read_half(p + 0x18u) != 0x0180u) continue;
+        psx_mod_write_half(p + 0x10u, (uint16_t)(-128 - out));
+        psx_mod_write_half(p + 0x18u, (uint16_t)(384 + out));
+        psx_mod_counter_add("widescreen.water", 1);
+    }
+}
+
 PSX_MOD_CONSTRUCTOR(register_tenka_widescreen) {
     static const char* ids[8] = {
         "tenka.widescreen.bbox0", "tenka.widescreen.bbox1", "tenka.widescreen.bbox2",
@@ -1228,6 +1337,8 @@ PSX_MOD_CONSTRUCTOR(register_tenka_widescreen) {
         (void)psx_mod_register_instruction_plugin("tenka.widescreen.objbox",
                                                   OBJBOX_LEFT_SITES[i][0],
                                                   OBJBOX_LEFT_SITES[i][1], objbox_left_widen);
+    (void)psx_mod_register_instruction_plugin("tenka.widescreen.water", 0x80034A88u,
+                                              0x3C028003u, widescreen_water);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1956,16 +2067,19 @@ PSX_MOD_CONSTRUCTOR(register_tenka_no_aim_assist) {
  * the PS1's texture warping. The pieces live in fixed arrays (per frame 750 of
  * the usual gouraud textured kind); once 726 are used, every further polygon
  * that asks to be cut is skipped, which leaves black holes, typically in the
- * room behind a door. When an array is half full, polygons that projected
+ * room behind a door. When an array is 60 % full, polygons that projected
  * cleanly and fit the GPU's size limit are drawn whole instead: same list, same
  * order, and perspective correction keeps the texture straight. Polygons that
  * reach behind the camera are still cut.
  * Loop A (0x8007A6B4) draws whole when depth v0 > s5, loop B (0x8007AC70) when
  * area a0 <= v0; both have just projected the corners into the packet at s0.
  * Loop A's cuts visibly bend the texture of slanted walls (TLC B, room 66: the
- * lit wall beyond the corridor), so its polygons are always drawn whole. Loop B
- * only when space runs out: always drawing those whole opens thin cracks next
- * to walls that must be cut because they reach behind the camera. */
+ * lit wall beyond the corridor), so its polygons are always drawn whole. The
+ * pieces' corners are rounded, so next to a wall that is cut (it reaches behind
+ * the camera) a whole one alone leaves a thin crack along the shared edge. While
+ * there is space the wall is therefore linked whole AND cut: the pieces are
+ * linked later, so they are drawn first, underneath, and fill the crack.
+ * Loop B draws whole only when space runs out. */
 #define WALLS_A_W      0x02A2102Au   /* slt v0, s5, v0 */
 #define WALLS_B_W      0x0044102Au   /* slt v0, v0, a0 */
 
@@ -1986,23 +2100,37 @@ static int walls_can_draw_whole(uint32_t packet, uint32_t flag) {
     return x1 - x0 <= 1023 && y1 - y0 <= 511;
 }
 
-static int walls_needed(int loop_a) {
-    if (loop_a) return 1;
-    return psx_mod_read_word(0x80063ECCu) >= 363u || psx_mod_read_word(0x8005D554u) >= 113u ||
-           psx_mod_read_word(0x80063EC8u) >= 38u || psx_mod_read_word(0x8005D550u) >= 13u;
+static int walls_space_low(void) {
+    return psx_mod_read_word(0x80063ECCu) >= 440u || psx_mod_read_word(0x8005D554u) >= 137u ||
+           psx_mod_read_word(0x80063EC8u) >= 46u || psx_mod_read_word(0x8005D550u) >= 16u;
+}
+
+/* What the game does at 0x8007ABB8: AddPrim into the level's draw list. */
+static void walls_link(uint32_t packet) {
+    const uint32_t buffer = psx_mod_read_word(psx_mod_read_word(0x80066204u));
+    const uint32_t list = psx_mod_read_word(0x80051870u + 4u * buffer);
+    const uint32_t head = psx_mod_read_word(list);
+    psx_mod_write_word(packet, (psx_mod_read_word(packet) & 0xFF000000u) | (head & 0x00FFFFFFu));
+    psx_mod_write_word(list, (head & 0xFF000000u) | (packet & 0x00FFFFFFu));
 }
 
 static void walls_loop_a(struct CPUState* cpu, uint32_t address) {
+    const uint32_t packet = cpu->gpr[16];
     (void)address;
-    if ((int32_t)cpu->gpr[21] < (int32_t)cpu->gpr[2] || !walls_needed(1)) return;
-    if (!walls_can_draw_whole(cpu->gpr[16], psx_mod_read_word(cpu->gpr[29] + 0x2Cu))) return;
-    cpu->gpr[2] = 0x7FFFFFFFu;
+    if ((int32_t)cpu->gpr[21] < (int32_t)cpu->gpr[2]) return;
+    if (!walls_can_draw_whole(packet, psx_mod_read_word(cpu->gpr[29] + 0x2Cu))) return;
     psx_mod_counter_add("walls.whole_a", 1);
+    if (walls_space_low() || (psx_mod_read_byte(packet + 7u) & 2u)) {
+        cpu->gpr[2] = 0x7FFFFFFFu;   /* whole only; see-through walls would blend twice */
+        return;
+    }
+    walls_link(packet);              /* and let the game cut it too */
+    psx_mod_counter_add("walls.sealed_a", 1);
 }
 
 static void walls_loop_b(struct CPUState* cpu, uint32_t address) {
     (void)address;
-    if ((int32_t)cpu->gpr[4] <= (int32_t)cpu->gpr[2] || !walls_needed(0)) return;
+    if ((int32_t)cpu->gpr[4] <= (int32_t)cpu->gpr[2] || !walls_space_low()) return;
     if (!walls_can_draw_whole(cpu->gpr[16], psx_mod_read_word(cpu->gpr[29] + 0x38u))) return;
     cpu->gpr[2] = 0x7FFFFFFFu;
     psx_mod_counter_add("walls.whole_b", 1);

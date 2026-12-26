@@ -41,7 +41,7 @@ index 92d35e57..3f4cc50d 100644
  [[plugin]]
  feature = "playable-replays"
 diff --git a/recompiler/src/config_loader.cpp b/recompiler/src/config_loader.cpp
-index 2ffc9d39..618bd066 100644
+index 2ffc9d39..d0e30396 100644
 --- a/recompiler/src/config_loader.cpp
 +++ b/recompiler/src/config_loader.cpp
 @@ -1062,6 +1062,14 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
@@ -59,8 +59,21 @@ index 2ffc9d39..618bd066 100644
          if (video.contains("window_width")) {
              const auto n = toml::find<int64_t>(video, "window_width");
              if (n < 640 || n > 7680) {
+@@ -3511,6 +3519,12 @@ UserSettings load_user_settings(const fs::path& path) {
+             s.present_thread = toml::find<bool>(v, "present_thread");
+             s.has_present_thread = true;
+         });
++        // Before format 3 an "off" here is the launcher's echo, not a choice
++        // (UserSettings::settings_format): leave it to game.toml.
++        if (s.settings_format < 3) {
++            if (!s.render_thread)  s.has_render_thread = false;
++            if (!s.present_thread) s.has_present_thread = false;
++        }
+         if (v.contains("frame_generation")) try_get([&]{
+             s.frame_generation = toml::find<bool>(v, "frame_generation");
+             s.has_frame_generation = true;
 diff --git a/recompiler/src/config_loader.h b/recompiler/src/config_loader.h
-index 59a5b5d5..b631638e 100644
+index 59a5b5d5..94f38ee8 100644
 --- a/recompiler/src/config_loader.h
 +++ b/recompiler/src/config_loader.h
 @@ -530,6 +530,9 @@ struct RuntimeConfig {
@@ -73,6 +86,81 @@ index 59a5b5d5..b631638e 100644
  
      // antialiasing: when true the present path uses linear filtering when
      // scaling the framebuffer to the window (smooths the supersample
+@@ -1663,8 +1666,11 @@ struct UserSettings {
+     // The top-level `settings_format` of the file that was read; 0 when the
+     // file has none (every file written before format 2). save_user_settings
+     // always writes kFormat. Format 2 marks the files in which `fast_boot` and
+-    // `bios_hle` are the player's own lines: see boot_keys_were_echoes.
+-    static constexpr int kFormat = 2;
++    // `bios_hle` are the player's own lines: see boot_keys_were_echoes. Format 3
++    // does the same for a `render_thread` / `present_thread` that is off: until
++    // then a launcher save wrote both without the player touching them, so a
++    // game.toml that later turned them on never reached that player.
++    static constexpr int kFormat = 3;
+     int  settings_format = 0;
+     // True when the file was older than format 2 and held `fast_boot` or
+     // `bios_hle`. Up to that format the launcher wrote both keys at every
+diff --git a/recompiler/tests/boot_keys_settings_test.cpp b/recompiler/tests/boot_keys_settings_test.cpp
+index 466fb307..d516593d 100644
+--- a/recompiler/tests/boot_keys_settings_test.cpp
++++ b/recompiler/tests/boot_keys_settings_test.cpp
+@@ -94,7 +94,7 @@ int main() {
+     /* 2. The next save drops the keys and stamps the format. */
+     check(PSXRecompV4::save_user_settings(file, old_file), "save the old file's state");
+     std::string body = read(file);
+-    check(has_line(body, "settings_format = 2"), "a save writes settings_format = 2");
++    check(has_line(body, "settings_format = 3"), "a save writes settings_format = 3");
+     check(body.find("settings_format") < body.find("[video]"),
+           "settings_format is a top-level key, before the first table");
+     check(!has_line(body, "bios_hle") && !has_line(body, "fast_boot"),
+@@ -102,7 +102,7 @@ int main() {
+     check(has_line(body, "renderer") && has_line(body, "window_width"),
+           "the player's other settings survive the save");
+     UserSettings healed = PSXRecompV4::load_user_settings(file);
+-    check(healed.settings_format == 2 && !healed.has_bios_hle && !healed.has_fast_boot &&
++    check(healed.settings_format == 3 && !healed.has_bios_hle && !healed.has_fast_boot &&
+               !healed.boot_keys_were_echoes,
+           "the rewritten file is format 2 with no boot key and nothing to report");
+ 
+@@ -138,7 +138,7 @@ int main() {
+     plain.renderer = 1; plain.has_renderer = true;
+     check(PSXRecompV4::save_user_settings(file, plain), "save without boot keys");
+     body = read(file);
+-    check(has_line(body, "settings_format = 2") && !has_line(body, "bios_hle") &&
++    check(has_line(body, "settings_format = 3") && !has_line(body, "bios_hle") &&
+               !has_line(body, "fast_boot"),
+           "a save without a chosen value writes neither key");
+     UserSettings back = PSXRecompV4::load_user_settings(file);
+diff --git a/recompiler/tests/video_enhancement_settings_test.cpp b/recompiler/tests/video_enhancement_settings_test.cpp
+index 432b00e6..8da2ad49 100644
+--- a/recompiler/tests/video_enhancement_settings_test.cpp
++++ b/recompiler/tests/video_enhancement_settings_test.cpp
+@@ -390,6 +390,7 @@ static void test_pipeline_user_settings() {
+     fs::remove(p);
+ 
+     p = write_temp("psxrecomp_pipe_read.toml",
++        "settings_format = 3\n"
+         "[video]\n"
+         "render_thread = true\n"
+         "present_thread = false\n"
+@@ -400,6 +401,17 @@ static void test_pipeline_user_settings() {
+     check(u.has_frame_generation && u.frame_generation, "settings frame_generation = true parses");
+     fs::remove(p);
+ 
++    /* An older file's "off" was echoed by the launcher: game.toml decides. */
++    p = write_temp("psxrecomp_pipe_old.toml",
++        "settings_format = 2\n"
++        "[video]\n"
++        "render_thread = false\n"
++        "present_thread = true\n");
++    auto old = PSXRecompV4::load_user_settings(p);
++    check(!old.has_render_thread, "format 2 render_thread = false is not a choice");
++    check(old.has_present_thread && old.present_thread, "format 2 present_thread = true stands");
++    fs::remove(p);
++
+     PSXRecompV4::UserSettings out;
+     out.has_render_thread = true;    out.render_thread = false;
+     out.has_present_thread = true;   out.present_thread = true;
 diff --git a/runtime/include/launcher_presets.h b/runtime/include/launcher_presets.h
 new file mode 100644
 index 00000000..9ad299b7
@@ -133,10 +221,10 @@ index f038c09b..62bcebc7 100644
      std::vector<ModPatch> patches;
      std::vector<ModOverlay> overlays;
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 09f07129..2f0f9f84 100644
+index 09f07129..3b715429 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
-@@ -1217,6 +1217,15 @@ int psx_mod_set_bezel_artwork(const char* path);
+@@ -1217,6 +1217,23 @@ int psx_mod_set_bezel_artwork(const char* path);
  int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                    uint32_t release_frames);
  
@@ -146,13 +234,21 @@ index 09f07129..2f0f9f84 100644
 + * timing is untouched, and accelerated audio is dropped before host playback.
 + * Call it from a VBlank plugin with the state derived from guest memory, so
 + * that loading a save state cannot leave it on. Ignored in netplay.
++ * PSX_MOD_LOADING_HIDDEN also hides the pictures in between, for a screen that
++ * is being skipped rather than waited for.
 + */
++#define PSX_MOD_LOADING_HIDDEN 2
 +void psx_mod_set_loading_window(int active);
++
++/* Memory card commands (sector reads, writes, ID queries) the game has sent since
++ * power-on. A VBlank plugin that sees it move refresh after refresh knows the
++ * game is waiting for the card. */
++uint32_t psx_mod_memcard_commands(void);
 +
  /*
   * Select guest-visible CD timing for a game-owned loading feature. divisor
   * divides the emulated sector delay, so it IS the speed multiplier: 1 is
-@@ -1530,6 +1539,45 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
+@@ -1530,6 +1547,45 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
   * clearing mouse motion and suspending output. Focus loss, host UI, disconnect,
   * native right-stick takeover and Escape still release. Never auto-acquires. */
  int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
@@ -773,7 +869,7 @@ index efbde12c..6b48e87d 100644
      return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
  }
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index eaf7625c..f891032f 100644
+index eaf7625c..a884eaa2 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
@@ -793,18 +889,23 @@ index eaf7625c..f891032f 100644
  static int           g_mod_disc_speed_divisor = -1;
  static int           g_mod_disc_instant_rate = -1;
  
-@@ -2102,6 +2105,10 @@ extern "C" int psx_mod_set_load_acceleration(
+@@ -2102,6 +2105,15 @@ extern "C" int psx_mod_set_load_acceleration(
      return 1;
  }
  
 +extern "C" void psx_mod_set_loading_window(int active) {
-+    g_mod_loading_window = active ? 1 : 0;
++    g_mod_loading_window = active == PSX_MOD_LOADING_HIDDEN ? 2 : active ? 1 : 0;
++}
++
++extern "C" int sio_get_mc_cmd_count(void);
++extern "C" uint32_t psx_mod_memcard_commands(void) {
++    return (uint32_t)sio_get_mc_cmd_count();
 +}
 +
  extern "C" int psx_mod_set_disc_speed(
      uint32_t divisor, uint32_t instant_max_per_frame) {
      /* Any positive divisor is arithmetically safe: cdrom.c divides the sector
-@@ -4999,6 +5006,7 @@ struct RuntimePerfSnapshot {
+@@ -4999,6 +5011,7 @@ struct RuntimePerfSnapshot {
  struct RuntimePerfState {
      bool initialized = false;
      bool enabled = false;
@@ -812,7 +913,7 @@ index eaf7625c..f891032f 100644
      uint32_t interval_ms = 5000;
      uint64_t frequency = 0;
      uint64_t last_frame_exit_counter = 0;
-@@ -5146,15 +5154,115 @@ static void live_commands_tick() {
+@@ -5146,15 +5159,115 @@ static void live_commands_tick() {
      psx_live_poll((uint64_t)SDL_GetTicks());
  }
  
@@ -928,7 +1029,7 @@ index eaf7625c..f891032f 100644
      if (const char *interval = std::getenv("PSX_RUNTIME_PERF_DIAG_MS")) {
          char *tail = nullptr;
          long requested = std::strtol(interval, &tail, 10);
-@@ -5674,6 +5782,7 @@ static void runtime_perf_frame_begin() {
+@@ -5674,6 +5787,7 @@ static void runtime_perf_frame_begin() {
          g_runtime_perf.guest_work_ticks +=
              now - g_runtime_perf.last_frame_exit_counter;
      }
@@ -936,7 +1037,7 @@ index eaf7625c..f891032f 100644
      runtime_perf_bench_tick(now);
  }
  
-@@ -5922,7 +6031,7 @@ static void runtime_perf_diag_tick() {
+@@ -5922,7 +6036,7 @@ static void runtime_perf_diag_tick() {
      static uint64_t last_spu = 0, last_underruns = 0, last_overflows = 0;
      static uint64_t last_up[6] = {0};
      static uint64_t last_overlay_load_us = 0;
@@ -945,7 +1046,7 @@ index eaf7625c..f891032f 100644
  
      uint64_t now = SDL_GetPerformanceCounter();
      const uint64_t interval_ticks =
-@@ -11311,6 +11420,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11311,6 +11425,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          if (!s_fps_last_time) {
              s_fps_last_time = now;
              s_fps_last_frame = s_frame_count;
@@ -953,7 +1054,7 @@ index eaf7625c..f891032f 100644
              if (sdl_window && s_fps_base_title.empty()) {
                  const char *title = SDL_GetWindowTitle(sdl_window);
                  if (title) s_fps_base_title = title;
-@@ -11319,6 +11429,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11319,6 +11434,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
              const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
              const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
              const double speed = fps / guest_video_standard_hz();
@@ -964,7 +1065,7 @@ index eaf7625c..f891032f 100644
              double display_fps = 0.0;
              if (g_frame_interpolation && g_gl_active) {
                  display_fps = g_frame_interpolation_fps > 0
-@@ -11332,8 +11446,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11332,8 +11451,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                               "%s  [Game %.0f fps %.2fx | Display %.0f fps]",
                               s_fps_base_title.c_str(), fps, speed, display_fps);
                  } else {
@@ -975,7 +1076,7 @@ index eaf7625c..f891032f 100644
                  }
                  {
                      PsxPresentCadence cadence{};
-@@ -11352,6 +11466,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11352,6 +11471,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                      snprintf(osd, sizeof(osd),
                               "Game %.0f FPS  %.2fx | Display %.0f FPS",
                               fps, speed, display_fps);
@@ -985,7 +1086,7 @@ index eaf7625c..f891032f 100644
                  } else {
                      snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
                               fps, speed);
-@@ -11593,6 +11710,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11593,6 +11715,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
       * old fast_boot snapshot restore; all guest timing is authentic. */
      if (psx_bios_hle_boot_turbo_active())
          turbo_loads_active = 1;
@@ -1003,7 +1104,7 @@ index eaf7625c..f891032f 100644
      probe_turbo = turbo_loads_active;
      turbo_loads_set_engaged(turbo_loads_active);
  
-@@ -11680,7 +11808,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11680,7 +11813,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          const int accelerated_audio_sink = psx_bios_hle_boot_turbo_active() ||
              (psx_audio_sync_enabled() && manual_turbo_requested &&
               manual_fast_forward_multiplier() != 1.0) ||
@@ -1012,7 +1113,18 @@ index eaf7625c..f891032f 100644
          const int catchup_audio_sink = sdl_audio_catchup_sink(
              accelerated_audio_sink || fmv_skip_active);
          sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
-@@ -15754,9 +15882,14 @@ namespace {
+@@ -11809,7 +11942,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+             latency_ring_mark(LAT_PACED);
+             turbo_load_paced = true;
+         }
+-        const int TL_PRESENT_EVERY = 30;
++        /* A hidden window still shows one now and then, should it ever last. */
++        const int TL_PRESENT_EVERY =
++            mod_loading_window && g_mod_loading_window == PSX_MOD_LOADING_HIDDEN ? 1200 : 30;
+         s_turbo_present_skip = (s_turbo_present_skip + 1) % TL_PRESENT_EVERY;
+         if (s_turbo_present_skip != 0) {
+             ep.skip_pace = 1;
+@@ -15754,9 +15889,14 @@ namespace {
      }
  
  #include "launcher_player_settings.inc"
@@ -1028,7 +1140,7 @@ index eaf7625c..f891032f 100644
      }
  
      static int ae_mod_package_get_by_id(const char* id,
-@@ -19140,7 +19273,7 @@ namespace {
+@@ -19140,7 +19280,7 @@ namespace {
  #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
          gi->card_manager = psx_card_manager::launcher_service();
  #endif
@@ -1037,7 +1149,7 @@ index eaf7625c..f891032f 100644
          gi->bios_verify = ae_bios_verify;
  #if PSX_BOARD_EXTERNAL
          if (s_board_inputs) {
-@@ -19555,7 +19688,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
+@@ -19555,7 +19695,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
      gi.num_renderers = g_launcher_vulkan_available ? 3 : 2;
      gi.has_render_pipeline = 1;
      gi.has_vsync = 1;
@@ -1046,7 +1158,7 @@ index eaf7625c..f891032f 100644
  #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
      /* The same lobby the pre-game launcher drives, so the menu can host/join. */
      gi.netplay_supported = g_lnch_netplay_available ? 1 : 0;
-@@ -20885,6 +21018,7 @@ int main(int argc, char** argv) {
+@@ -20885,6 +21025,7 @@ int main(int argc, char** argv) {
              g_title_scale = g_video_scale;
              g_video_dynres_min   = gc.runtime.video_dynamic_resolution_min;
              g_title_resolution.dynamic_resolution_min = g_video_dynres_min;
@@ -1054,7 +1166,7 @@ index eaf7625c..f891032f 100644
              if (gc.runtime.video_window_width > 0) {
                  g_video_win_w = gc.runtime.video_window_width;
              }
-@@ -22195,6 +22329,11 @@ int main(int argc, char** argv) {
+@@ -22195,6 +22336,11 @@ int main(int argc, char** argv) {
              std::string assets_dir_str = exe_dir_from_argv(argv[0]).string();
              /* Same keybinds.ini / config.ini the runtime reads — never cwd. */
              ae_rui_set_sidecar_paths(argv[0]);
@@ -1066,7 +1178,7 @@ index eaf7625c..f891032f 100644
              /* A CLI --disc must seed the launcher's initial disc. Without this,
               * the override suppresses the remembered settings/disc.cfg pick (the
               * has_disc_path gate above) while contributing nothing itself, so the
-@@ -22987,6 +23126,7 @@ int main(int argc, char** argv) {
+@@ -22987,6 +23133,7 @@ int main(int argc, char** argv) {
              policy = ModControllerPresentationPolicy{};
          g_mod_load_wall_multiplier = -1;
          g_mod_load_release_frames = -1;

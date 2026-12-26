@@ -165,15 +165,16 @@ in one go (**new**):
 | Widescreen | Off (4:3) | On |
 | Frame rate | Original 30 fps | 60 fps (experimental, needs a fast PC) |
 | Loading screens | Original speed | Fast |
+| Level select, cheats in the pause menu | Off | On |
 
 ![The same room with the PlayStation preset (left) and the Enhanced preset (right)](docs/screenshots/09-presets.png)
 
 *The same room with the PlayStation preset (left) and the Enhanced preset
 (right).*
 
-A new installation starts like *Enhanced*, but at 30 fps. The menu then shows
+A new installation starts like *Enhanced*, but at 30 fps and without cheats. The menu then shows
 *Custom*, as it does whenever your options match neither preset. Presets leave
-the controls, cheats, level select, sound and full-screen setting as you have
+the controls, movie and logo skipping, sound and full-screen setting as you have
 them, and you can still change every option afterwards.
 
 The *Faithful* and *Best* buttons under **Settings → Display** come with the
@@ -199,7 +200,7 @@ can be switched off.
 
 | Option | Default | What it does |
 |---|---|---|
-| 60 fps (**new**, experimental) | Off | Gameplay at 60 fps with the original game speed. Enemies still move in 30 fps steps. Needs a fast PC: if the sound breaks up or everything slows down, turn it off. |
+| 60 fps (**new**, experimental) | Off | Gameplay at 60 fps with the original game speed. Enemies still move in 30 fps steps. Needs a fast PC: if the sound breaks up or everything slows down, check that *Settings → Display → Render thread* is on (the default), or turn this off. |
 | Steady 30 fps (CPU boost) (**new**) | Off | Extra processor speed for the emulated PlayStation, in case rooms with several enemies still drop below 30 fps. Not needed together with 60 fps. |
 
 ### Graphics
@@ -214,9 +215,10 @@ can be switched off.
 
 | Option | Default | What it does |
 |---|---|---|
-| Fast loading screens (**new**) | On | Loads as fast as your PC allows. Movies, music and gameplay keep their normal speed. |
+| Fast loading screens (**new**) | On | Loads as fast as your PC allows. Also removes the one-second freeze before the main menu's options slide in: the game was waiting for the memory card, on the console too. Movies, music and gameplay keep their normal speed. |
 | Reliable enemy attack sound (**new**) | On | In the original, the spiked enemies often attack without a sound. Now you hear them. |
 | Skip FMVs | Off | Skips the publisher logos and the opening movie (intro only), or every movie. |
+| Skip the Tenka logo (**new**) | Off | Skips the logo and copyright screen after the first loading screen. |
 
 ### Cheats
 

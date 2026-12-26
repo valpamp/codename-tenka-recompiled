@@ -7,23 +7,17 @@ How each feature works, with the game addresses involved, is in
 
 All addresses refer to the USA Rev 1 disc (SCUS-94409).
 
-## Before a public release
+## Packaging and framework
 
-- [x] **Release packaging (OpenBIOS only).** The framework's
-      `package_title_release.py` always compiles the retail SCPH-1001 BIOS
-      into the executable (it needs a retail BIOS image to build), so this
-      project packages a normal release build with `packaging/make_release.py`
-      instead (see the README). Still open:
-  - Profile-guided optimisation, which the official packager adds, is not
-    used. It might help performance.
-  - An OpenBIOS-only option in the official packager, upstream, would make
-    the hand-made script unnecessary.
-  - The Linux icon in `release.toml` still points at the PSXRecomp logo
-    (only matters for a Linux package).
-- [ ] **Framework changes:** `patches/psxrecomp-local.patch` (mouse
-      auto-capture, the PGXP mod API, the FPS readout) must be upstreamed to
-      PSXRecomp or shipped with the source. The pinned framework commit is
-      `e59d6f7a`.
+- [ ] An OpenBIOS-only option in the framework's official packager would make
+      `packaging/make_release.py` unnecessary. The official one always needs a
+      retail BIOS image.
+- [ ] The Linux icon in `release.toml` still points at the PSXRecomp logo
+      (only matters for a Linux package).
+- [ ] **Upstream the framework changes** in `patches/psxrecomp-local.patch`
+      (mouse capture, PGXP mod API, launcher presets, options that exclude each
+      other, one memory card slot, loading windows, frame log). The pinned
+      framework commit is `e59d6f7a`.
 
 ## Bugs and unverified behaviour
 
@@ -41,18 +35,17 @@ All addresses refer to the USA Rev 1 disc (SCUS-94409).
 - [ ] **Ammo pickup flickers against the hand** when it lies at the
       player's feet. Minor.
 - [ ] **Gamepad play** is untested.
+- [ ] **Full playthrough at 60 fps** not done yet. Levels, enemies, doors and
+      weapons were checked one by one.
+- [ ] **Other PCs:** tested on one Windows 10 PC only. Reports from Windows 11
+      and from AMD and Intel graphics are welcome.
+- [ ] **Thin seams** between a wall that is drawn whole and one that is cut can
+      still show in the busiest views, when the game's space for pieces runs low
+      (see "Missing walls and floors" in the code).
 - [ ] **Linux build** is untested.
 
 ## Improvements
 
-- [ ] **Performance.** On the development PC, the recompiled game runs only
-      about 1.6 times faster than a real PlayStation, on one core. Things to
-      try:
-  - `title.py` always builds with `--no-pgo`; measure a profile-guided build.
-  - Measure what the PGXP hook flavour (`pgxp = true`) costs per instruction.
-  - With a clearly faster build (more than 2× PlayStation speed), a CPU
-    overclock could remove the 20 fps drops in busy rooms. Read "Lessons
-    learned" first.
 - [ ] **Gamepad aiming:** right-stick look, like mouselook.
 - [ ] **HUD in widescreen:** anchor the HUD elements to the screen edges
       instead of the 4:3 area.
@@ -60,12 +53,6 @@ All addresses refer to the USA Rev 1 disc (SCUS-94409).
       best source; the PC version's AVIs are worse. Plan: decode them, upscale,
       and package them for the framework's HD FMV loader (`fmv_hd/`, see
       `psxrecomp/docs/FMV_HD_TIMELINE.md`). No pack-builder tool exists yet.
-- [ ] **60 fps.** A first attempt is still in the code (feature
-      `framerate-60`, no longer offered in the launcher; it lost its CPU
-      multiplier, see "Lessons learned"). Its findings are in the project notes
-      (§6). The engine is timed by frame time, but weapon, gravity, crouch and
-      stamina logic counted frames and needed fixes. Enemy AI, doors and lifts
-      were never checked.
 - [ ] **Other versions** of the game (European *Lifeforce Tenka*, Japan).
       Every address in the code is specific to USA Rev 1.
 

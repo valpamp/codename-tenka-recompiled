@@ -119,6 +119,16 @@ texture_lod = "mipmap"
 anisotropic_filtering = 16
 antialiasing_mode = "fxaa_hq"
 fmv_filter = "bicubic"
+fmv_chroma_smoothing = true
+# Draw on a second CPU thread: 60 fps needs it where many enemies are on screen
+# (level 1's corridor: 18.5 ms per frame without it, 11.4 with).
+render_thread = true
+present_thread = true
+
+[audio]
+# Sound waits this long before it is heard; the framework's 180 is audible on
+# every shot. No gaps at 60 in the busiest fight; 90 leaves slower PCs a reserve.
+buffer_ms = 90
 
 [controller]
 default_mode = "digital"

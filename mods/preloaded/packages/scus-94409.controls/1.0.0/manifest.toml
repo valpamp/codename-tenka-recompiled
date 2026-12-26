@@ -138,7 +138,7 @@ id = "tenka.pausecheats"
 [[feature]]
 id = "fast-loading-screens"
 name = "Fast loading screens"
-description = "While the game shows its spinning disc, it runs as fast as your PC allows, so loading takes a fraction of the time. The game itself notices nothing. Movies, music and gameplay keep their normal speed."
+description = "While the game shows its spinning disc, or waits for the memory card, it runs as fast as your PC allows, so loading takes a fraction of the time and the main menu no longer freezes for a second. The game itself notices nothing. Movies, music and gameplay keep their normal speed."
 group = "Quality of Life"
 default_enabled = true
 
@@ -175,6 +175,17 @@ id = "tenka.skipfmv"
 [[plugin]]
 feature = "skip-fmv"
 id = "tenka.skipfmv.watch"
+
+[[feature]]
+id = "skip-logo"
+name = "Skip the Tenka logo"
+description = "Skips the screen with the Tenka logo and the copyright notice that the game shows for a few seconds after its first loading screen."
+group = "Quality of Life"
+default_enabled = false
+
+[[plugin]]
+feature = "skip-logo"
+id = "tenka.skiplogo"
 
 [[feature]]
 id = "no-aim-assist"
@@ -346,13 +357,17 @@ id = "tenka.widescreen.bbox7"
 feature = "widescreen"
 id = "tenka.widescreen.objbox"
 
-# Launcher presets (Mods page). Controls, cheats, level select, window and sound
-# keep the player's choice. A list of values: the first is set unless the
+[[plugin]]
+feature = "widescreen"
+id = "tenka.widescreen.water"
+
+# Launcher presets (Mods page). Controls, movie and logo skipping, window and
+# sound keep the player's choice. A list of values: the first is set unless the
 # player already has one of the others.
 [[preset]]
 id = "playstation"
 name = "PlayStation"
-description = "Closest to the original console: original resolution and dithering, unfiltered textures, wobbling polygons, 4:3 picture, 30 fps and original loading times. Mouse, keyboard and cheat options stay as you set them."
+description = "Closest to the original console: original resolution and dithering, unfiltered textures, wobbling polygons, 4:3 picture, 30 fps, original loading times, no cheats. Mouse and keyboard options stay as you set them."
 
 [preset.features]
 framerate-60 = false
@@ -361,6 +376,8 @@ fast-loading-screens = false
 precise-geometry = false
 no-missing-walls = false
 widescreen = false
+level-select = false
+pause-cheats = false
 
 [preset.settings]
 "video.internal_resolution" = "1x"
@@ -376,7 +393,7 @@ widescreen = false
 [[preset]]
 id = "enhanced"
 name = "Enhanced"
-description = "Everything on: high resolution, smooth textures, steady geometry, widescreen, 60 fps and fast loading. 60 fps is experimental and needs a fast PC. A higher resolution you chose is kept. Mouse, keyboard and cheat options stay as you set them."
+description = "Everything on: high resolution, smooth textures, steady geometry, widescreen, 60 fps, fast loading, the level select and the cheats in the pause menu. 60 fps is experimental and needs a fast PC. A higher resolution you chose is kept. Mouse and keyboard options stay as you set them."
 
 [preset.features]
 framerate-60 = true
@@ -385,6 +402,8 @@ fast-loading-screens = true
 precise-geometry = true
 no-missing-walls = true
 widescreen = true
+level-select = true
+pause-cheats = true
 
 [preset.settings]
 "video.internal_resolution" = ["4x", "5x", "6x", "7x", "8x", "9x", "10x", "11x", "12x", "13x", "14x", "15x", "16x", "1080p", "1440p", "4k", "5k", "8k", "display"]
