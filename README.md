@@ -12,8 +12,7 @@ story are the original ones.
 
 **No game data is included.** You need your own copy of the game (see below).
 
-> **Version 0.2.0, in preparation.** Features marked **new** are not in the
-> current download, 0.1.1.
+> **Version 0.2.0.** Features marked **new** were added since 0.1.1.
 
 | | |
 |---|---|
@@ -92,7 +91,17 @@ This port is not perfect: see [Known issues](#known-issues) and
    Display**, for example 1440p. Everything else is set up already:
    widescreen, the modern controls, and the graphics settings that remove the
    wobbling polygons and swimming textures.
+   The game fills the screen; to play in a window, set *Fullscreen* to **Off**
+   there and pick a *Window size*. For the original
+   PlayStation look, set *Dithering* to **On** and *Texture filtering* to
+   **Nearest**.
 5. Press Play. Click inside the game window to capture the mouse.
+
+**Upgrading from 0.1.1:** unpack the new version over the old folder. Your
+memory-card saves, settings and keys are kept. Because your old key file is
+kept too, *Escape* and the arrow keys do not work in the menus until you delete
+`keybinds.ini` (the game writes a new one; this also resets any keys you have
+changed).
 
 If you change the PGXP settings: keep *PGXP vertex correction*,
 *Perspective-correct textures*, *PGXP CPU propagation* and *PGXP color
@@ -205,7 +214,7 @@ pause menu* is on.
 
 They are places to explore, not finished levels: there are no enemies, pickups
 or working exits, and some ceilings are missing. To leave, use *Quit Game* in
-the pause menu.
+the pause menu. Do not save to the memory card there: it is untested.
 
 ## Save states and saves
 
@@ -256,6 +265,11 @@ python psxrecomp/tools/title.py build --project-root . --mode release \
 python -I packaging/make_release.py .
 ```
 
+The package also needs the game code that loads from the disc during play,
+compiled for this build, in `build/release/cache/`. The recipe is
+`aot/overlays.json`, used with `psxrecomp/tools/aot_overlay_pipeline.py release`.
+Without it that code is interpreted and busy rooms drop to 20 fps.
+
 The last command packages the build as a zip in `dist/`. It is used instead of
 the framework's `package_title_release.py`, which always compiles Sony's retail
 BIOS into the program; this project ships the open-source OpenBIOS only.
@@ -283,7 +297,8 @@ Where things are:
 
 - Codename: Tenka © 1997 Psygnosis. This project is not affiliated with or
   endorsed by Sony Interactive Entertainment or the rights holders of the
-  game. It contains no game data: you must own the game.
+  game. The program is the game's own code translated for Windows; levels,
+  graphics, sound and movies are not included: you must own the game.
 - The window and desktop icon is the emblem from the original 1997 Windows
   release of the game.
 - This project's own code is released under the

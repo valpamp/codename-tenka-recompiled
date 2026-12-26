@@ -223,6 +223,8 @@ name = "60 fps (experimental)"
 description = "Runs gameplay at 60 fps instead of the original 30. Game speed, sound and movies stay the same; enemies still move in 30 fps steps. It makes the emulated processor four times faster during gameplay, so 'Steady 30 fps' is not needed as well. Needs a fast PC: if the sound breaks up or everything slows down, turn this off."
 group = "Performance"
 default_enabled = false
+# Turning one of the two on turns the other off.
+exclusive_with = ["cpu-boost"]
 
 [[plugin]]
 feature = "framerate-60"

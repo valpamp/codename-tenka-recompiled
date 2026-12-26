@@ -1986,15 +1986,8 @@ static int walls_can_draw_whole(uint32_t packet, uint32_t flag) {
     return x1 - x0 <= 1023 && y1 - y0 <= 511;
 }
 
-static int walls_mode(void) {   /* test switch: 0 off, 1 normal, 2 always, 3 only when half full */
-    static int mode = -1;
-    if (mode < 0) { const char* e = getenv("TENKA_WALLS"); mode = e && *e ? *e - '0' : 1; }
-    return mode;
-}
-
 static int walls_needed(int loop_a) {
-    if (walls_mode() == 0) return 0;
-    if (walls_mode() == 2 || (loop_a && walls_mode() == 1)) return 1;
+    if (loop_a) return 1;
     return psx_mod_read_word(0x80063ECCu) >= 363u || psx_mod_read_word(0x8005D554u) >= 113u ||
            psx_mod_read_word(0x80063EC8u) >= 38u || psx_mod_read_word(0x8005D550u) >= 13u;
 }
@@ -2083,8 +2076,7 @@ static void rooms_extend(struct CPUState* cpu, uint32_t address) {
 PSX_MOD_CONSTRUCTOR(register_tenka_walls) {
     static const uint32_t a[] = {0x8007A7E8u, 0x8007A864u, 0x8007A8E0u, 0x8007A95Cu, 0x8007A9F0u, 0x8007AA84u, 0x8007AB18u, 0x8007ABACu};
     static const uint32_t b[] = {0x8007ADDCu, 0x8007AE90u, 0x8007AF44u, 0x8007AFF8u, 0x8007B0C4u, 0x8007B190u, 0x8007B25Cu, 0x8007B328u};
-    if (!getenv("TENKA_ROOMS_OFF"))   /* test switch */
-        (void)psx_mod_register_instruction_plugin("tenka.walls", ROOMS_SITE, ROOMS_SITE_W, rooms_extend);
+    (void)psx_mod_register_instruction_plugin("tenka.walls", ROOMS_SITE, ROOMS_SITE_W, rooms_extend);
     for (unsigned i = 0; i < 8u; i++) {
         (void)psx_mod_register_instruction_plugin("tenka.walls", a[i], WALLS_A_W, walls_loop_a);
         (void)psx_mod_register_instruction_plugin("tenka.walls", b[i], WALLS_B_W, walls_loop_b);

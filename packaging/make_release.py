@@ -12,7 +12,9 @@ Build first, from the repository root:
     python psxrecomp/tools/title.py build --project-root . --mode release \
         --cmake-arg=-DPSXRECOMP_BIOS_STEMS=OpenBIOS --cmake-arg=-DPSX_RELEASE_CHANNEL=public
 then run, with the same Python:
-    python -I packaging/make_release.py .
+    python -I packaging/make_release.py . [build folder, default build/release]
+The build folder's cache/ must hold the compiled overlays of exactly one build
+tag (psxrecomp/tools/aot_overlay_pipeline.py with aot/overlays.json).
 Output: dist/Codename-Tenka-Recompiled-v<VERSION>-windows-x64.zip and .sha256.
 The zip is flat (program at the top, no wrapper folder) with recomplauncher.json
 beside the program, as RecompLauncher's developer guide asks.
@@ -20,7 +22,7 @@ beside the program, as RecompLauncher's developer guide asks.
 import sys, os, shutil, subprocess, zipfile, hashlib, tomllib
 from pathlib import Path
 root = Path(sys.argv[1]).resolve(); fw = root / 'psxrecomp'; ui = root / 'recomp-ui'
-build = root / 'build/release'
+build = (root / (sys.argv[2] if len(sys.argv) > 2 else 'build/release')).resolve()
 version = (root / 'VERSION').read_text().strip()
 name = 'Codename-Tenka-Recompiled'
 out = root / 'dist'; stage = root / 'build/package-stage' / name
@@ -37,6 +39,12 @@ assert 'PSXRECOMP_BIOS_STEMS:STRING=OpenBIOS\n' in (build / 'CMakeCache.txt').re
 shutil.copytree(build / 'assets', stage / 'assets')
 cp(build / 'bios/openbios.bin', 'bios/openbios.bin'); cp(build / 'bios/OpenBIOS.LICENSE', 'bios/OpenBIOS.LICENSE')
 cp(root / 'game.toml', 'game.toml')
+# The game code that loads from the disc, compiled: without it busy rooms drop to 20 fps.
+tags = [p for p in (build / 'cache/SCUS-94409/gcc/win-x64').iterdir() if p.is_dir()]
+assert len(tags) == 1, f'expected the compiled overlays of one build tag, found {len(tags)}'
+for p in sorted(tags[0].iterdir()):
+    assert p.suffix in ('.dll', '.ranges', '.ok'), f'unexpected cache file {p.name}'
+    cp(p, p.relative_to(build).as_posix())
 py = sys.executable
 subprocess.run([py, fw / 'tools/release_stage.py', 'stage-mods', '--build-path', build,
                 '--stage', stage, '--runtime-target', 'psx-runtime'], check=True)
@@ -86,6 +94,10 @@ for p in stage.rglob('*'):
         t = p.read_text(encoding='utf-8', errors='replace')
         for needle in needles:
             if needle.lower() in t.lower(): bad.append(r + ' contains ' + needle)
+    if p.suffix.lower() in ('.exe', '.dll', '.ranges'):
+        blob = p.read_bytes().lower()
+        for needle in needles:
+            if any(needle.lower().encode(e) in blob for e in ('utf-8', 'utf-16-le')): bad.append(r + ' contains ' + needle)
 if bad: sys.exit('GATE FAILED:\n  ' + '\n  '.join(bad))
 assert (stage / 'bios/openbios.bin').stat().st_size == 524288, 'unexpected OpenBIOS size'
 zname = out / f'{name}-v{version}-windows-x64.zip'

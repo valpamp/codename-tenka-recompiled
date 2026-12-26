@@ -109,6 +109,16 @@ perspective_texturing = true
 pgxp_cpu_mode = true
 pgxp_color_correction = true
 pgxp_depth_buffer = false
+# Picture defaults: the framework's own are the console look (dither pattern on
+# the original pixel grid, unfiltered textures).
+# Fill the screen until the player picks a window in the launcher.
+fullscreen = "borderless"
+dithering = "fine"
+texture_filtering = "stable"
+texture_lod = "mipmap"
+anisotropic_filtering = 16
+antialiasing_mode = "fxaa_hq"
+fmv_filter = "bicubic"
 
 [controller]
 default_mode = "digital"
