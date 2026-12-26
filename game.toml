@@ -41,6 +41,8 @@ mod_instruction_sites = ["0x800138D8", "0x80013960", "0x800A01D8", "0x800A0188",
   "0x800C1254", "0x800C125C", "0x800C1264", "0x800C126C", "0x800C1274", "0x800C127C", "0x800C1284", "0x800C128C",
   # precise geometry: screen-space clip UV blend (0x80029A30), XY store (0x800298C0), AddPrim entry
   "0x80029A30", "0x80029938", "0x8002265C",
+  # precise geometry: near-wall corners (vertex transform, cut at z = 8, halved edge)
+  "0x8002A390", "0x80029820", "0x800C13E0",
   # 60 fps: frame-end VSync entry, frame-time rounding (two copies)
   "0x80034A88", "0x800864D0", "0x8008690C",
   # 60 fps: VSync wait loop entry and its timeout path

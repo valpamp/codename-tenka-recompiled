@@ -938,6 +938,87 @@ PSX_MOD_CONSTRUCTOR(register_tenka_mouselook) {
 
 extern void pgxp_native_clobber(struct CPUState* cpu, uint32_t gpr_mask, uint32_t gte_mask);
 
+/* The near walls' corners keep their fractions here. The game transforms them
+ * to whole camera units (0x8002A390), cuts them at z = 8 (0x80029820) and
+ * halves their edges (0x800C13E0), rounding down each time; a neighbour the
+ * GTE projects keeps its fraction. The same corner then lands up to a pixel
+ * apart and the background shows through a thin crack. A note belongs to the
+ * address of the point and counts only while the game's whole numbers there
+ * are the ones it was made for. */
+#define XFORM_FN    0x8002A390u
+#define XFORM_W0    0xC8800000u   /* lwc2 $0, 0(a0) */
+#define NEARCUT_FN  0x80029820u
+#define NEARCUT_W0  0x48864000u   /* mtc2 a2, IR0 */
+#define HALVE_FN    0x800C13E0u
+#define HALVE_W0    0x3C0E1F80u   /* lui t6, 0x1F80 */
+#define NEAR_POINTS 0x1F800180u   /* 16 bytes each: s32 x, y, z */
+
+typedef struct { uint32_t at; int32_t i[3]; int loose; double f[3]; } NearPoint;
+static NearPoint g_near_points[128];
+static NearPoint* near_point_slot(uint32_t at) { return &g_near_points[(at >> 3) & 127u]; }
+
+/* The exact point at an address, or the game's own whole numbers. */
+static int near_point_get(uint32_t at, double f[3]) {
+    const NearPoint* n = near_point_slot(at);
+    int ok = n->at == at;
+    for (uint32_t k = 0; k < 3u; ++k) {
+        const int32_t v = (int32_t)psx_mod_read_word(at + 4u * k);
+        /* The cut's own rounding is the GTE's: accept what is close to it. */
+        if (ok && (n->loose ? fabs(n->f[k] - v) > 3.0 : n->i[k] != v)) ok = 0;
+        f[k] = v;
+    }
+    if (ok) for (int k = 0; k < 3; ++k) f[k] = n->f[k];
+    return ok;
+}
+
+static void near_point_transform(struct CPUState* cpu, uint32_t address) {
+    const uint32_t* c = cpu->gte_ctrl;
+    const uint32_t v = cpu->gpr[4], at = cpu->gpr[5];
+    const uint32_t xy = psx_mod_read_word(v);
+    const int64_t x = (int16_t)xy, y = (int16_t)(xy >> 16), z = (int16_t)psx_mod_read_half(v + 4u);
+    const int64_t r[3][3] = {
+        {(int16_t)c[0], (int16_t)(c[0] >> 16), (int16_t)c[1]},
+        {(int16_t)(c[1] >> 16), (int16_t)c[2], (int16_t)(c[2] >> 16)},
+        {(int16_t)c[3], (int16_t)(c[3] >> 16), (int16_t)c[4]}};
+    NearPoint* n = near_point_slot(at);
+    (void)address;
+    n->at = at; n->loose = 0;
+    for (int k = 0; k < 3; ++k) {
+        const int64_t m = ((int64_t)(int32_t)c[5 + k] << 12) + r[k][0] * x + r[k][1] * y + r[k][2] * z;
+        n->i[k] = (int32_t)(m >> 12);
+        n->f[k] = (double)m / 4096.0;
+    }
+}
+
+static void near_point_cut(struct CPUState* cpu, uint32_t address) {
+    double a[3], b[3], t;
+    const uint32_t at = psx_mod_read_word(cpu->gpr[29] + 0x10u);
+    NearPoint* n = near_point_slot(at);
+    (void)address;
+    if (n->at == at) n->at = 0;
+    if (!near_point_get(cpu->gpr[4], a) || !near_point_get(cpu->gpr[5], b) || a[2] == b[2]) return;
+    t = (a[2] - 8.0) / (a[2] - b[2]);
+    if (!(t >= 0.0 && t <= 1.0) || fabs(t * 4096.0 - (double)(int32_t)cpu->gpr[7]) > 512.0) return;
+    n->at = at; n->loose = 1;
+    for (int k = 0; k < 3; ++k) n->f[k] = a[k] + t * (b[k] - a[k]);
+}
+
+static void near_point_halve(struct CPUState* cpu, uint32_t address) {
+    const uint32_t a = NEAR_POINTS + (cpu->gpr[4] << 4), b = NEAR_POINTS + (cpu->gpr[5] << 4);
+    const uint32_t at = NEAR_POINTS + (cpu->gpr[6] << 4);
+    double fa[3], fb[3];
+    int32_t sum[3];
+    int known;
+    NearPoint* n = near_point_slot(at);
+    (void)address;
+    known = near_point_get(a, fa);
+    known &= near_point_get(b, fb);
+    for (uint32_t k = 0; k < 3u; ++k)
+        sum[k] = (int32_t)(psx_mod_read_word(a + 4u * k) + psx_mod_read_word(b + 4u * k)) >> 1;
+    n->at = known ? at : 0u; n->loose = 0;
+    for (int k = 0; k < 3; ++k) { n->i[k] = sum[k]; n->f[k] = (fa[k] + fb[k]) / 2.0; }
+}
+
 static int32_t proj_clamp(int32_t v, int32_t* t6, int32_t* t7, int* clamped) {
     if (!(v < 250)) { *t6 = 0; *t7 = 250; *clamped = 1; return 250; }
     *t7 = -250;
@@ -965,6 +1046,9 @@ static int precise_projection(struct CPUState* cpu, uint32_t address) {
         cpu->lo = (uint32_t)(t2 / z); cpu->hi = (uint32_t)(t2 % z);
         t1 /= z; t2 /= z;
     }
+    double exact[3];
+    const int noted = near_point_get(a0, exact);
+    if (noted) psx_mod_counter_add("proj.exact", 1);
     int clamped = 0;
     t1 = proj_clamp(t1, &t6, &t7, &clamped);
     t2 = proj_clamp(t2, &t6, &t7, &clamped);
@@ -990,11 +1074,12 @@ static int precise_projection(struct CPUState* cpu, uint32_t address) {
         if (t6 || z < 9) psx_mod_counter_add("proj.clamped.near_z", 1);
         else if (px != (int32_t)px || py != (int32_t)py) psx_mod_counter_add("proj.clamped.ovf", 1);
     }
-    if (!t6 && z >= 9 && px == (int32_t)px && py == (int32_t)py) {
-        const double ex = (double)px / z + cx, ey = (double)py / z + cy;
+    /* A corner cut at z = 8 is good too once its fractions are known. */
+    if ((z >= 9 || (noted && exact[2] >= 7.5)) && px == (int32_t)px && py == (int32_t)py) {
+        const double ex = exact[0] * H / exact[2] + cx, ey = exact[1] * H / exact[2] + cy;
         if (!clamped)
-            (void)psx_mod_pgxp_publish_gpr_vertex(cpu, 2, ex, ey, (double)z);
-        else if (psx_mod_pgxp_publish_gpr_vertex_unclamped(cpu, 2, ex, ey, (double)z))
+            (void)psx_mod_pgxp_publish_gpr_vertex(cpu, 2, ex, ey, exact[2]);
+        else if (psx_mod_pgxp_publish_gpr_vertex_unclamped(cpu, 2, ex, ey, exact[2]))
             psx_mod_counter_add("proj.clamped.published", 1);
         else
             psx_mod_counter_add(ey >= 4096.0 || ey <= -4096.0 || ex >= 4096.0 || ex <= -4096.0
@@ -1008,8 +1093,8 @@ static int precise_projection(struct CPUState* cpu, uint32_t address) {
         psx_mod_pgxp_set_projection_tracking(1);
         psx_mod_counter_add("proj.tracking_armed", 1);
     }
-    (void)psx_mod_pgxp_publish_gpr_projection(cpu, 2, (double)px + (double)cx * z,
-                                              (double)py + (double)cy * z, (double)z,
+    (void)psx_mod_pgxp_publish_gpr_projection(cpu, 2, (exact[0] * H) + cx * exact[2],
+                                              (exact[1] * H) + cy * exact[2], exact[2],
                                               H > 0 ? H / 2.0 : 1.0);
     return 1;
 }
@@ -1061,9 +1146,40 @@ static uint32_t g_clip_seq;
  * blend). Bytes 0/1 = u/v. */
 static struct { uint32_t ra, a0, a1, out, k0, k1, live; } g_uv_call;
 
+/* The cut at z = 8 of textured, shaded walls (0x80081110, most of the scenery)
+ * has one corner pair to blend but two cases: which of the two is in front.
+ * It swaps the positions to suit and forgets to swap colours and texture
+ * coordinates, so in one case the cut corner gets those of the wrong end: the
+ * wall beside the player was smeared with streaks (the other three versions
+ * of the routine are right). The share of the second end follows from the
+ * depths; swap the ends when the game's weights are the other way round. */
+#define NEAR_RGB        0x800661F4u   /* pointers: 4 bytes per corner */
+#define NEAR_UV         0x800661F8u
+
+static void near_cut_blend(struct CPUState* cpu, uint32_t ra) {
+    const int uv = ra == 0x8008139Cu || ra == 0x80081554u;
+    const uint32_t base = psx_mod_read_word(uv ? NEAR_UV : NEAR_RGB);
+    const uint32_t a = cpu->gpr[4], b = cpu->gpr[5];
+    const uint32_t ia = (a - base) >> 2, ib = (b - base) >> 2;
+    int32_t za, zb, want;
+    if (ia > 15u || ib > 15u) return;
+    za = (int32_t)psx_mod_read_word(NEAR_POINTS + 16u * ia + 8u);
+    zb = (int32_t)psx_mod_read_word(NEAR_POINTS + 16u * ib + 8u);
+    if (za == zb) return;
+    want = (int32_t)(((int64_t)za - 8) * 4096 / ((int64_t)za - zb));
+    if (abs((int32_t)cpu->gpr[7] - want) <= abs((int32_t)cpu->gpr[6] - want)) return;
+    cpu->gpr[4] = b;
+    cpu->gpr[5] = a;
+    psx_mod_counter_add("proj.cut_ends_swapped", 1);
+}
+
 static void clip_uv_call(struct CPUState* cpu, uint32_t address) {
     (void)address;
     const uint32_t ra = cpu->gpr[31];
+    if (ra == 0x80081364u || ra == 0x8008139Cu || ra == 0x8008151Cu || ra == 0x80081554u) {
+        near_cut_blend(cpu, ra);
+        return;
+    }
     if (ra != UV_RA_SITE1A && ra != UV_RA_SITE1B && ra != UV_RA_SITE2A && ra != UV_RA_SITE2B) return;
     g_uv_call.ra = ra; g_uv_call.a0 = cpu->gpr[4]; g_uv_call.a1 = cpu->gpr[5];
     g_uv_call.k0 = cpu->gpr[6]; g_uv_call.k1 = cpu->gpr[7];
@@ -1170,12 +1286,139 @@ static void clip_prim_attach(struct CPUState* cpu, uint32_t address) {
     }
 }
 
+/* ---- Corners that should be one ----
+ * The levels were exported to whole units room by room: hundreds of corners a
+ * level that belong together lie 1 (rarely 2) units apart, and next to none 3
+ * to 8. The walls between them do not meet and the background shows through a
+ * hairline. Merge them in the loaded level. Corner list: 8 bytes each (s16 x,
+ * y, z); rooms (48 bytes, objects from +8 up to +0xA), objects (44 bytes, +2
+ * polygon count, +0x28 polygons), polygons (12 bytes, four s16 corners at +4).
+ * A new level or a loaded state brings the original corners back: some of them
+ * are looked at every refresh, and the merge is made again. */
+#define WELD_ROOMS    0x80052124u
+#define WELD_OBJECTS  0x800559B4u
+#define WELD_LEVEL    0x800595B8u
+#define WELD_REACH    2
+#define WELD_MAX      20000
+#define WELD_SAMPLES  64
+
+typedef struct { int16_t p[3]; uint16_t index; } WeldCorner;
+static WeldCorner g_weld[WELD_MAX];
+static uint8_t g_weld_used[WELD_MAX], g_weld_done[WELD_MAX];
+static struct { uint32_t at, xy, z; } g_weld_sample[WELD_SAMPLES];
+static uint32_t g_weld_corners;
+static int g_weld_wait;
+
+static int weld_ram(uint32_t a) { return a >= 0x80010000u && a < 0x801FF000u && !(a & 3u); }
+static int weld_order(const void* a, const void* b) {
+    const WeldCorner* p = (const WeldCorner*)a; const WeldCorner* q = (const WeldCorner*)b;
+    for (int k = 0; k < 3; ++k) if (p->p[k] != q->p[k]) return p->p[k] < q->p[k] ? -1 : 1;
+    return (int)p->index - (int)q->index;
+}
+
+static uint32_t weld_corner_list(void) {
+    const uint32_t level = psx_mod_read_word(WELD_LEVEL);
+    const uint32_t list = weld_ram(level) ? psx_mod_read_word(level + 0x1Cu) : 0u;
+    return weld_ram(list) ? list : 0u;
+}
+
+static void weld_level(uint32_t corners) {
+    const uint32_t rooms = psx_mod_read_word(WELD_ROOMS), objects = psx_mod_read_word(WELD_OBJECTS);
+    int n = 0, moved = 0;
+    if (!weld_ram(rooms) || !weld_ram(objects)) return;
+    memset(g_weld_used, 0, sizeof g_weld_used);
+    memset(g_weld_done, 0, sizeof g_weld_done);
+    for (uint32_t r = 0; r < 400u && weld_ram(rooms + 48u * r); ++r) {
+        const int first = (int16_t)psx_mod_read_half(rooms + 48u * r + 8u);
+        const int end = (int16_t)psx_mod_read_half(rooms + 48u * r + 10u);
+        if (first < 0 || end < first || end > 6000) break;
+        for (int o = first; o < end; ++o) {
+            const uint32_t object = objects + 44u * (uint32_t)o;
+            uint32_t count, polygon;
+            if (!weld_ram(object)) break;
+            count = psx_mod_read_half(object + 2u);
+            polygon = psx_mod_read_word(object + 0x28u);
+            if (count > 2000u || !weld_ram(polygon) || !weld_ram(polygon + 12u * count)) continue;
+            for (uint32_t i = 0; i < count; ++i, polygon += 12u)
+                for (uint32_t v = 0; v < 4u; ++v) {
+                    const int index = (int16_t)psx_mod_read_half(polygon + 4u + 2u * v);
+                    if (index >= 0 && index < WELD_MAX && weld_ram(corners + 8u * (uint32_t)index))
+                        g_weld_used[index] = 1;
+                }
+        }
+    }
+    for (int i = 0; i < WELD_MAX; ++i) {
+        if (!g_weld_used[i]) continue;
+        for (uint32_t k = 0; k < 3u; ++k)
+            g_weld[n].p[k] = (int16_t)psx_mod_read_half(corners + 8u * (uint32_t)i + 2u * k);
+        g_weld[n++].index = (uint16_t)i;
+    }
+    if (n < 100) return;                       /* not a level yet */
+    qsort(g_weld, (size_t)n, sizeof g_weld[0], weld_order);
+    for (int i = 0; i < n; ++i) {
+        if (g_weld_done[i]) continue;
+        for (int j = i + 1; j < n && g_weld[j].p[0] - g_weld[i].p[0] <= WELD_REACH; ++j) {
+            const int dy = g_weld[j].p[1] - g_weld[i].p[1], dz = g_weld[j].p[2] - g_weld[i].p[2];
+            if (g_weld_done[j] || abs(dy) > WELD_REACH || abs(dz) > WELD_REACH) continue;
+            g_weld_done[j] = 1;
+            if (g_weld[j].p[0] == g_weld[i].p[0] && !dy && !dz) continue;
+            for (uint32_t k = 0; k < 3u; ++k)
+                psx_mod_write_half(corners + 8u * g_weld[j].index + 2u * k, (uint16_t)g_weld[i].p[k]);
+            ++moved;
+        }
+    }
+    for (int i = 0; i < WELD_SAMPLES; ++i) {
+        const uint32_t at = corners + 8u * g_weld[(int64_t)i * n / WELD_SAMPLES].index;
+        g_weld_sample[i].at = at;
+        g_weld_sample[i].xy = psx_mod_read_word(at);
+        g_weld_sample[i].z = psx_mod_read_half(at + 4u);
+    }
+    /* Always one moved corner more: a state saved before the merge differs
+     * from the merged level in little else. */
+    for (int i = 0, s = 0; i < n && s < WELD_SAMPLES / 2; ++i) {
+        const uint32_t at = corners + 8u * g_weld[i].index;
+        if ((int16_t)psx_mod_read_half(at) == g_weld[i].p[0] &&
+            (int16_t)psx_mod_read_half(at + 2u) == g_weld[i].p[1] &&
+            (int16_t)psx_mod_read_half(at + 4u) == g_weld[i].p[2]) continue;
+        g_weld_sample[s].at = at;
+        g_weld_sample[s].xy = psx_mod_read_word(at);
+        g_weld_sample[s++].z = psx_mod_read_half(at + 4u);
+    }
+    g_weld_corners = corners;
+    psx_mod_counter_add("weld.levels", 1);
+    psx_mod_counter_add("weld.corners", (uint64_t)moved);
+}
+
+static void weld_vblank(void) {
+    uint32_t corners;
+    int changed = 0;
+    if (g_weld_wait > 0) { --g_weld_wait; return; }
+    if (psx_mod_read_word(LEVEL_UPDATE_FN) != LEVEL_UPDATE_W0) { g_weld_corners = 0; return; }
+    corners = weld_corner_list();
+    if (!corners || !weld_ram(psx_mod_read_word(PLAYER_PTR))) { g_weld_corners = 0; return; }
+    if (corners == g_weld_corners) {
+        for (int i = 0; i < WELD_SAMPLES; ++i)
+            changed += psx_mod_read_word(g_weld_sample[i].at) != g_weld_sample[i].xy ||
+                       psx_mod_read_half(g_weld_sample[i].at + 4u) != g_weld_sample[i].z;
+        if (changed < WELD_SAMPLES / 4) return;
+    }
+    weld_level(corners);
+    g_weld_wait = 30;
+}
+
 static void precise_activate(void) {
     (void)psx_mod_set_function_replacement(PROJ_FN, precise_projection);
 }
 
 PSX_MOD_CONSTRUCTOR(register_tenka_precise_geometry) {
     (void)psx_mod_register_activation_plugin("tenka.precisegeometry", precise_activate);
+    (void)psx_mod_register_vblank_plugin("tenka.precisegeometry", weld_vblank);
+    (void)psx_mod_register_instruction_plugin("tenka.precisegeometry.clip", XFORM_FN, XFORM_W0,
+                                              near_point_transform);
+    (void)psx_mod_register_instruction_plugin("tenka.precisegeometry.clip", NEARCUT_FN, NEARCUT_W0,
+                                              near_point_cut);
+    (void)psx_mod_register_instruction_plugin("tenka.precisegeometry.clip", HALVE_FN, HALVE_W0,
+                                              near_point_halve);
     (void)psx_mod_register_instruction_plugin("tenka.precisegeometry.clip", UVBLEND_FN,
                                               UVBLEND_W0, clip_uv_call);
     (void)psx_mod_register_instruction_plugin("tenka.precisegeometry.clip", CLIP_STORE_XY,
