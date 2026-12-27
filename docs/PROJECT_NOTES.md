@@ -214,7 +214,7 @@ that counts frames. No scene reconstruction.
   pickups or glow effects (+32 per frame, cosmetic).
 
 ### Known limits and untested
-- Enemy AI, enemy animations, doors and lifts are not measured yet (no
+- Enemy AI, enemy animations and doors are not measured yet (no
   enemies in the saves tested). They may have more frame-counted logic.
 - "Even strafe speed" must stay on: the original strafe push is per frame
   and would double at 60 fps.

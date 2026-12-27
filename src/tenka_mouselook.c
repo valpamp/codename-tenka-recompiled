@@ -1814,7 +1814,7 @@ static void fps60_stamina_end(struct CPUState* cpu, uint32_t address) {
     psx_mod_write_half(RUN_ALLOWED, g_st_run);
 }
 
-/* Every object but the player (enemies, pickups, doors, lifts) runs on the
+/* Every object but the player (enemies, pickups, doors) runs on the
  * 30 Hz tick. 0x80087830 walks the object list 0x800565F0[1..127] (1 is the
  * player) and calls each object's update function (+0xB4), skipping objects
  * that have none: on other frames the loaded pointer reads as none. Their code

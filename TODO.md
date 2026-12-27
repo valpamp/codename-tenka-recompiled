@@ -35,14 +35,21 @@ All addresses refer to the USA Rev 1 disc (SCUS-94409).
 - [ ] **Ammo pickup flickers against the hand** when it lies at the
       player's feet. Minor.
 - [ ] **Gamepad play** is untested.
-- [ ] **Full playthrough at 60 fps** not done yet. Levels, enemies, doors and
-      weapons were checked one by one.
-- [ ] **Other PCs:** tested on one Windows 10 PC only. Reports from Windows 11
-      and from AMD and Intel graphics are welcome.
+- [ ] **Full playthrough at 60 fps:** almost the entire game has been played,
+      with many weapons and no issues found. A few levels in the middle are left.
+- [ ] **Other PCs:** tested on one Windows 10 PC with AMD graphics, on Linux Mint
+      on the same PC, and on a Pop!_OS laptop with Nvidia graphics. Reports from
+      Windows 11, Intel graphics and other Linux systems are welcome.
 - [ ] **Thin seams** between a wall that is drawn whole and one that is cut can
       still show in the busiest views, when the game's space for pieces runs low
       (see "Missing walls and floors" in the code).
-- [ ] **Linux build** is untested.
+- [ ] **Alt+Enter with Mouselook off** can still pause the game: the
+      low-latency input path in the framework's `main.cpp` calls
+      `SDL_PumpEvents()` without handling the shortcut first. Found by reading
+      the code, not reproduced.
+- [ ] **Linux, X11:** after a stutter of more than 250 ms, mouse movement made
+      meanwhile arrives at once and the view jumps, because events are stamped
+      when they are processed (`local_mouse_sdl.cpp`). Not reproduced.
 
 ## Improvements
 

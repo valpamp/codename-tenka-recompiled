@@ -1,9 +1,9 @@
 # Codename: Tenka — Recompiled
 
 **Codename: Tenka** (Psygnosis, 1997; *Lifeforce Tenka* in Europe), the
-PlayStation first-person shooter, as a native Windows game that plays like a
-modern FPS: mouselook, 60 fps, widescreen, high resolutions, almost no loading,
-and solid 3D without the wobbling polygons of the original hardware.
+PlayStation first-person shooter, as a native Windows and Linux game that plays
+like a modern FPS: mouselook, 60 fps, widescreen, high resolutions, almost no
+loading, and solid 3D without the wobbling polygons of the original hardware.
 
 It is a small personal project built with
 [PSXRecomp](https://github.com/RetroPortingToolKit/psxrecomp), which translates
@@ -12,7 +12,8 @@ story are the original ones.
 
 **No game data is included.** You need your own copy of the game (see below).
 
-> **Version 0.2.0.** Features marked **new** were added since 0.1.1.
+> **Version 0.2.1** adds a Linux version (experimental). Features marked **new**
+> came with 0.2.0.
 
 [![A line sweeps across three scenes, changing them from the original PlayStation look to sharp widescreen](docs/screenshots/00-comparison.webp)](https://valpamp.github.io/codename-tenka-recompiled/)
 
@@ -84,11 +85,14 @@ This port is not perfect: see [Known issues](#known-issues) and
   European *Lifeforce Tenka*, the first USA pressing (before Rev 1), or the
   1997 Windows version, are not supported. The game checks the disc and refuses other
   versions.
-- Windows 10 or 11, 64-bit.
+- Windows 10 or 11, 64-bit; or 64-bit Linux (x86-64) from 2022 or later (glibc
+  2.35), for example Ubuntu 22.04 or Linux Mint 21. Linux support is experimental.
 - A graphics card with OpenGL support.
 - No PlayStation BIOS is needed: the open-source OpenBIOS is included.
 
 ## Getting started
+
+On Linux, follow [Linux](#linux) for steps 1 and 2, then continue with step 3.
 
 1. Download `Codename-Tenka-Recompiled-v<version>-windows-x64.zip` from the
    [Releases page](https://github.com/valpamp/codename-tenka-recompiled/releases)
@@ -108,12 +112,6 @@ This port is not perfect: see [Known issues](#known-issues) and
    everything on.
 6. Press Play. Click inside the game window to capture the mouse.
 
-**Upgrading from 0.1.1:** unpack the new version over the old folder. Your
-memory-card saves and settings are kept. If you never changed the keys, you get
-the new menu keys (*Escape* and the arrows) automatically. If you did, your keys
-stay as they are, and you can add the new ones on the launcher's Controls page.
-Save states from 0.1.1 do not load.
-
 If you change the PGXP settings: keep *PGXP vertex correction*,
 *Perspective-correct textures*, *PGXP CPU propagation* and *PGXP color
 correction* on. Leave *PGXP depth buffer* off (the floor can show through your
@@ -122,6 +120,31 @@ gun) and *PGXP precise culling* off (parts of the hand can vanish).
 In the game's own Options menu, keep the controller configuration on
 **DEFAULT** (the keyboard strafing relies on it), and leave the game's own
 **WIDESCREEN** option off (it only adds black bars).
+
+### Linux
+
+1. Download `Codename-Tenka-Recompiled-v<version>-linux-x64.tar.gz` from the
+   [Releases page](https://github.com/valpamp/codename-tenka-recompiled/releases)
+   and unpack it into a folder of its own, somewhere you can write to.
+2. Double-click `Codename_-_Tenka__USA___Rev_1_`, or run it in a terminal opened
+   in that folder:
+   ```
+   ./Codename_-_Tenka__USA___Rev_1_
+   ```
+
+It has been tested on Pop!_OS with an Nvidia card and on Linux Mint with an AMD
+card. RecompLauncher installs the Windows version only.
+
+### Upgrading
+
+**From 0.2.0:** unpack the new version over the old folder. Saves, save states,
+settings and keys are kept.
+
+**From 0.1.1:** unpack the new version over the old folder. Your
+memory-card saves and settings are kept. If you never changed the keys, you get
+the new menu keys (*Escape* and the arrows) automatically. If you did, your keys
+stay as they are, and you can add the new ones on the launcher's Controls page.
+Save states from 0.1.1 do not load.
 
 ## Controls
 
@@ -246,7 +269,7 @@ down repeats. On *Level select* in the main menu, the wheel changes the level.
 The maps are not included in this project: you need your own copy of the 1997
 PC version (*Lifeforce Tenka* / *Codename: Tenka*).
 
-1. Create a folder called `cutlevels` next to the game's `.exe`.
+1. Create a folder called `cutlevels` next to the game's program.
 2. Copy `AIRA.BIN` and `TEMPLE.BIN` into it, from the `data` folder of the PC
    version.
 3. Turn on *Level select in the main menu*. *AIRDUCT A* and *TEMPLE* come after
@@ -276,14 +299,18 @@ the pause menu. Do not save to the memory card there: it is untested.
 
 ## Known issues
 
-- **60 fps is experimental:** some lifts, cutscenes and later weapons have not
-  been checked, and turning with the keyboard or a gamepad is about 20 % slower
-  than at 30 fps (the mouse is not affected).
+- **60 fps is experimental:** most of the game has been played without problems,
+  but a few levels in the middle have not been checked. Turning with
+  the keyboard or a gamepad is about 20 % slower than at 30 fps (the mouse is not
+  affected).
 - **Stutters:** the game may still stutter occasionally.
 - **Widescreen:** some objects at the edges of the screen may appear late. The
   HUD stays in its original 4:3 position.
 - An ammo pickup at your feet can flicker against your hand.
-- Only Windows has been tested.
+- **Linux is experimental:** tested on two PCs only (see [Linux](#linux)). After a
+  long stutter, the view can jump if you were moving the mouse.
+- With *Mouselook* switched off, Alt+Enter (full screen) can still pause the game
+  now and then.
 
 Bug reports are welcome. Please include the version, what you did, a
 screenshot or clip, and, if you can, a save state (F7) from just before the
@@ -311,8 +338,10 @@ compiled for this build, in `build/release/cache/`. The recipe is
 `aot/overlays.json`, used with `psxrecomp/tools/aot_overlay_pipeline.py release`.
 Without it that code is interpreted and busy rooms drop to 20 fps.
 
-The last command packages the build as a zip in `dist/`. It is used instead of
-the framework's `package_title_release.py`, which always compiles Sony's retail
+The last command packages the build in `dist/`: a zip on Windows, a `.tar.gz` on
+Linux. A Linux program only starts on systems as new as the one it was built on,
+so build on an old one; the script prints the glibc version it needs. It is used
+instead of the framework's `package_title_release.py`, which always compiles Sony's retail
 BIOS into the program; this project ships the open-source OpenBIOS only.
 
 Put your disc image (the `.cue` and its `.bin` tracks) in `disc/`; that folder
@@ -329,7 +358,7 @@ Where things are:
   launcher.
 - `game.toml` and `title.toml`: game and build configuration.
 - `patches/psxrecomp-local.patch`: changes to the framework itself.
-- `packaging/make_release.py`: builds the release zip.
+- `packaging/make_release.py`: builds the release package.
 - `docs/PROJECT_NOTES.md`: how each feature works, with the game addresses
   involved and what was tried.
 - `docs/index.html`: the comparison page with the sliders.
@@ -339,7 +368,7 @@ Where things are:
 
 - Codename: Tenka © 1997 Psygnosis. This project is not affiliated with or
   endorsed by Sony Interactive Entertainment or the rights holders of the
-  game. The program is the game's own code translated for Windows; levels,
+  game. The program is the game's own code translated for Windows and Linux; levels,
   graphics, sound and movies are not included: you must own the game.
 - The window and desktop icon is the emblem from the original 1997 Windows
   release of the game.
