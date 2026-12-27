@@ -1,2 +1,4 @@
 # Keep the framework patch byte-exact so git apply works after a checkout on any platform.
 patches/*.patch -text
+# Linux build files run inside a container: keep Unix line ends on Windows too.
+packaging/linux/* text eol=lf

@@ -344,6 +344,10 @@ so build on an old one; the script prints the glibc version it needs. It is used
 instead of the framework's `package_title_release.py`, which always compiles Sony's retail
 BIOS into the program; this project ships the open-source OpenBIOS only.
 
+For the Linux package, `packaging/linux/make_package.sh` does all of this after
+the `git apply` step, inside an Ubuntu 22.04 container. It needs Podman and your
+disc image in `disc/`.
+
 Put your disc image (the `.cue` and its `.bin` tracks) in `disc/`; that folder
 is never committed.
 
@@ -359,6 +363,7 @@ Where things are:
 - `game.toml` and `title.toml`: game and build configuration.
 - `patches/psxrecomp-local.patch`: changes to the framework itself.
 - `packaging/make_release.py`: builds the release package.
+- `packaging/linux/`: builds the Linux package in a container.
 - `docs/PROJECT_NOTES.md`: how each feature works, with the game addresses
   involved and what was tried.
 - `docs/index.html`: the comparison page with the sliders.
