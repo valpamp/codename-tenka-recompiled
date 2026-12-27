@@ -1,0 +1,20 @@
+Codename: Tenka - Recompiled @VERSION@ (Linux, experimental)
+
+1. Unpack everything into a folder of its own, somewhere you can write to.
+2. Run Codename_-_Tenka__USA___Rev_1_ by double-clicking it, or in a terminal
+   opened in this folder:
+       ./Codename_-_Tenka__USA___Rev_1_
+3. When asked, choose your own disc image of Codename: Tenka (USA) (Rev 1):
+   the .cue file with its .bin tracks. No game data and no Sony BIOS are
+   included; the open-source OpenBIOS is bundled.
+4. Pick a resolution in the launcher and play. Widescreen, mouselook and the
+   other options are already set up and can be changed in the launcher.
+
+Needs a 64-bit PC (x86-64), a distribution from 2022 or later (glibc 2.35), and
+a graphics driver with OpenGL support.
+
+Read README.md for the controls, the options and the known issues.
+
+Your settings, memory cards and save states are stored next to the program.
+To update from an older version, unpack the new one over the old folder: memory
+cards, settings and keys are kept. Save states from an older version may not load.
