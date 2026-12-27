@@ -98,10 +98,10 @@ This port is not perfect: see [Known issues](#known-issues) and
 6. Press Play. Click inside the game window to capture the mouse.
 
 **Upgrading from 0.1.1:** unpack the new version over the old folder. Your
-memory-card saves, settings and keys are kept. Because your old key file is
-kept too, *Escape* and the arrow keys do not work in the menus until you delete
-`keybinds.ini` (the game writes a new one; this also resets any keys you have
-changed).
+memory-card saves and settings are kept. If you never changed the keys, you get
+the new menu keys (*Escape* and the arrows) automatically. If you did, your keys
+stay as they are, and you can add the new ones on the launcher's Controls page.
+Save states from 0.1.1 do not load.
 
 If you change the PGXP settings: keep *PGXP vertex correction*,
 *Perspective-correct textures*, *PGXP CPU propagation* and *PGXP color

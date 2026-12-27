@@ -10,4 +10,5 @@ Codename: Tenka - Recompiled @VERSION@
 Read README.md for the controls, the options and the known issues.
 
 Your settings, memory cards and save states are stored next to the program.
-When updating, copy the saves folder over to the new version.
+To update from an older version, unpack the new one over the old folder: memory
+cards, settings and keys are kept. Save states from an older version may not load.

@@ -106,5 +106,5 @@ with zipfile.ZipFile(zname, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for p in sorted(stage.rglob('*')):
         if p.is_file(): z.write(p, p.relative_to(stage).as_posix())  # flat: program at the zip root
 h = hashlib.sha256(zname.read_bytes()).hexdigest()
-Path(str(zname) + '.sha256').write_text(f'{h}  {zname.name}\n')
+Path(str(zname) + '.sha256').write_bytes(f'{h}  {zname.name}\n'.encode())
 print('PACKAGED', zname, zname.stat().st_size // 1024, 'KB', h)
