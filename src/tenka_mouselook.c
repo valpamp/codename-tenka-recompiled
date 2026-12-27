@@ -27,8 +27,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 /* windows.h clashes with names used here; this is all that is needed of it. */
 __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
+#else
+#include <unistd.h>
+#endif
 
 #define PLAYER_PTR      0x800565F4u
 #define OBJ_YAW         0x26u
@@ -534,17 +538,34 @@ static int cut_valid(const uint8_t* d, uint32_t size, uint32_t* start, uint32_t*
     }
     return 1;
 }
+/* <program folder>/cutlevels/<file>, opened for reading, or NULL. */
+static FILE* cut_open(const char* file) {
+    char path[1024];
+    char* slash;
+#ifdef _WIN32
+    if (!GetModuleFileNameA(NULL, path, sizeof path - 40u) || !(slash = strrchr(path, '\\'))) return NULL;
+    sprintf(slash + 1, "cutlevels\\%s", file);
+    return fopen(path, "rb");
+#else
+    FILE* f;
+    const ssize_t len = readlink("/proc/self/exe", path, sizeof path - 40u);
+    if (len <= 0 || (size_t)len >= sizeof path - 40u) return NULL;
+    path[len] = '\0';
+    if (!(slash = strrchr(path, '/'))) return NULL;
+    sprintf(slash + 1, "cutlevels/%s", file);
+    if ((f = fopen(path, "rb")) != NULL) return f;
+    /* File names are case-sensitive here: accept the lower-case name too. */
+    for (char* c = slash + 11; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A';
+    return fopen(path, "rb");
+#endif
+}
 static int cut_ready(int n) {
     static int tried[2];
-    char path[1024];
     FILE* f;
     long size;
-    char* slash;
     if (tried[n]) return g_cut[n].data != NULL;
     tried[n] = 1;
-    if (!GetModuleFileNameA(NULL, path, sizeof path - 40u) || !(slash = strrchr(path, '\\'))) return 0;
-    sprintf(slash + 1, "cutlevels\\%s", CUT_LEVELS[n].file);
-    if (!(f = fopen(path, "rb"))) return 0;
+    if (!(f = cut_open(CUT_LEVELS[n].file))) return 0;
     fseek(f, 0, SEEK_END);
     size = ftell(f);
     rewind(f);
