@@ -650,6 +650,82 @@ index 44e37658..5093e0d8 100644
  #if PSX_RECORD_GUEST_LATENCY
      const uint32_t new_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
      if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
+diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+index 641380b6..2acc924e 100644
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -9589,6 +9589,16 @@ static _Atomic uint64_t s_swaps_total = 0; /* read by debug/UI threads */
+ static int           s_pt_want = 0, s_pt_slots = 3;
+ static GLenum        s_pt_format = GL_RGBA8;   /* the window's: no alpha -> GL_RGB8 */
+ static SDL_GLContext s_pt_ctx = NULL;
++/* Mesa keeps a window's back buffer in one object for all threads. Making the
++ * composing context current on the game window replaces that buffer while the
++ * present thread swaps it, and the driver then crashes on a missing texture
++ * (dri_flush, seen with Mesa 25.2 on X11). While the present thread runs, the
++ * composing context therefore lives on a hidden window of its own: it draws to
++ * the slots and never to a window. */
++static SDL_Window *s_pt_compose_win = NULL;
++static SDL_Window *gl_compose_window(void) {
++    return s_pt_compose_win ? s_pt_compose_win : s_win;
++}
+ static GLuint        s_pts_tex[PT_MAX_SLOTS], s_pts_rb[PT_MAX_SLOTS], s_pts_fbo[PT_MAX_SLOTS];
+ 
+ /* Native present latency breakdown (debug server "present_latency"), each in
+@@ -9992,7 +10002,23 @@ static int pt_begin(void) {
+         return 0;
+     }
+     SDL_GL_MakeCurrent(s_win, NULL);   /* creation made it current here */
++#if defined(__linux__)
++    s_pt_compose_win = SDL_CreateWindow("psxrecomp composing context", SDL_WINDOWPOS_UNDEFINED,
++                                        SDL_WINDOWPOS_UNDEFINED, 16, 16,
++                                        SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
++    if (!s_pt_compose_win || SDL_GL_MakeCurrent(s_pt_compose_win, s_ctx) != 0) {
++        fprintf(stdout, "psxrecomp: present thread: no window for the composing context (%s); "
++                "swaps stay on the render thread\n", SDL_GetError());
++        SDL_GL_MakeCurrent(s_win, s_ctx);
++        if (s_pt_compose_win) SDL_DestroyWindow(s_pt_compose_win);
++        s_pt_compose_win = NULL;
++        SDL_GL_DeleteContext(s_pt_ctx);
++        s_pt_ctx = NULL;
++        return 0;
++    }
++#else
+     SDL_GL_MakeCurrent(s_win, s_ctx);
++#endif
+     memset(s_pts_fbo, 0, sizeof s_pts_fbo);
+     memset(s_ptp_fbo, 0, sizeof s_ptp_fbo);
+     PtConfig c = { s_pt_slots, pt_cb_ctx, pt_cb_present, pt_cb_dispose, NULL };
+@@ -10001,6 +10027,8 @@ static int pt_begin(void) {
+         SDL_GL_DeleteContext(s_pt_ctx);
+         s_pt_ctx = NULL;
+         SDL_GL_MakeCurrent(s_win, s_ctx);
++        if (s_pt_compose_win) SDL_DestroyWindow(s_pt_compose_win);
++        s_pt_compose_win = NULL;
+         return 0;
+     }
+     s_pt_on = 1;
+@@ -10026,6 +10054,8 @@ static void pt_end(void) {
+     SDL_GL_DeleteContext(s_pt_ctx);
+     s_pt_ctx = NULL;
+     SDL_GL_MakeCurrent(s_win, s_ctx);
++    if (s_pt_compose_win) SDL_DestroyWindow(s_pt_compose_win);
++    s_pt_compose_win = NULL;
+     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+ }
+ 
+@@ -12497,10 +12527,10 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
+ static void gl_rth_ctx(void *user, int current) {
+     (void)user;
+     if (current) {
+-        SDL_GL_MakeCurrent(s_win, s_ctx);
++        SDL_GL_MakeCurrent(gl_compose_window(), s_ctx);
+     } else {
+         glFlush();
+-        SDL_GL_MakeCurrent(s_win, NULL);
++        SDL_GL_MakeCurrent(gl_compose_window(), NULL);
+         if (rt_on_render_thread() && s_rthf_open) s_rthf_taint = 1;
+     }
+ }
 diff --git a/runtime/src/launcher_player_settings.inc b/runtime/src/launcher_player_settings.inc
 index b5d76ea6..d9b1b97a 100644
 --- a/runtime/src/launcher_player_settings.inc
@@ -855,10 +931,33 @@ index 60e7a36c..8cc7d8a2 100644
  };
  } // namespace psx
 diff --git a/runtime/src/local_mouse_sdl.cpp b/runtime/src/local_mouse_sdl.cpp
-index efbde12c..6b48e87d 100644
+index efbde12c..7c088545 100644
 --- a/runtime/src/local_mouse_sdl.cpp
 +++ b/runtime/src/local_mouse_sdl.cpp
-@@ -97,6 +97,9 @@ extern "C" int psx_mod_set_local_mouse_policy(const PSXModMousePolicy* policy) {
+@@ -26,8 +26,22 @@ uint64_t now_ns() {
+ #endif
+ #endif
+ }
++#if defined(PSX_SDL3) && !defined(_WIN32)
++// SDL's X11 backend stamps raw motion and wheel events with the X server's
++// millisecond time, not SDL_GetTicksNS. Seen as nanoseconds they predate every
++// capture and all motion is dropped. Its other events carry the time SDL read
++// them, so on X11 the time of processing stands in for all of them: one clock,
++// in order.
++bool x11_event_time() {
++    const char* driver = SDL_GetCurrentVideoDriver();
++    return driver && SDL_strcmp(driver, "x11") == 0;
++}
++#endif
+ uint64_t event_ns(const SDL_Event& event, uint64_t now) {
+ #if defined(PSX_SDL3)
++#if !defined(_WIN32)
++    if (x11_event_time()) return now;
++#endif
+     return event.common.timestamp;
+ #else
+     // Lift wrapping SDL2 millisecond timestamps into the nearest current era.
+@@ -97,6 +111,9 @@ extern "C" int psx_mod_set_local_mouse_policy(const PSXModMousePolicy* policy) {
  extern "C" int psx_mod_set_local_mouse_persistent_capture(int enabled) {
      return (enabled == 0 || enabled == 1) && state().persistent_capture(enabled != 0);
  }
@@ -869,7 +968,7 @@ index efbde12c..6b48e87d 100644
      return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
  }
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index eaf7625c..a884eaa2 100644
+index eaf7625c..1fd5627d 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -682,6 +682,8 @@ static int post_load_probe_env_on(void) {
@@ -1046,7 +1145,18 @@ index eaf7625c..a884eaa2 100644
  
      uint64_t now = SDL_GetPerformanceCounter();
      const uint64_t interval_ticks =
-@@ -11311,6 +11425,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -10638,6 +10752,10 @@ static bool drain_host_events() {
+                      host_keymap_match_event(HOST_KEYMAP_FULLSCREEN,
+                                              (int)key, (int)scancode,
+                                              (int)mod)) {
++                /* The key is often a pad button too (Enter = Start): this press
++                 * belongs to the shortcut, or the game pauses as well. */
++                for (int player = 1; player <= PSXKB_MAX_PLAYERS; ++player)
++                    psx_keybinds_suppress_control(player, (SDL_Scancode)scancode);
+                 const int target = s_window_fullscreen.mode ? 0 :
+                                    (g_fullscreen ? g_fullscreen : 1);
+                 if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
+@@ -11311,6 +11429,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          if (!s_fps_last_time) {
              s_fps_last_time = now;
              s_fps_last_frame = s_frame_count;
@@ -1054,7 +1164,7 @@ index eaf7625c..a884eaa2 100644
              if (sdl_window && s_fps_base_title.empty()) {
                  const char *title = SDL_GetWindowTitle(sdl_window);
                  if (title) s_fps_base_title = title;
-@@ -11319,6 +11434,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11319,6 +11438,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
              const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
              const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
              const double speed = fps / guest_video_standard_hz();
@@ -1065,7 +1175,7 @@ index eaf7625c..a884eaa2 100644
              double display_fps = 0.0;
              if (g_frame_interpolation && g_gl_active) {
                  display_fps = g_frame_interpolation_fps > 0
-@@ -11332,8 +11451,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11332,8 +11455,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                               "%s  [Game %.0f fps %.2fx | Display %.0f fps]",
                               s_fps_base_title.c_str(), fps, speed, display_fps);
                  } else {
@@ -1076,7 +1186,7 @@ index eaf7625c..a884eaa2 100644
                  }
                  {
                      PsxPresentCadence cadence{};
-@@ -11352,6 +11471,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11352,6 +11475,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                      snprintf(osd, sizeof(osd),
                               "Game %.0f FPS  %.2fx | Display %.0f FPS",
                               fps, speed, display_fps);
@@ -1086,7 +1196,7 @@ index eaf7625c..a884eaa2 100644
                  } else {
                      snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
                               fps, speed);
-@@ -11593,6 +11715,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11593,6 +11719,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
       * old fast_boot snapshot restore; all guest timing is authentic. */
      if (psx_bios_hle_boot_turbo_active())
          turbo_loads_active = 1;
@@ -1104,7 +1214,7 @@ index eaf7625c..a884eaa2 100644
      probe_turbo = turbo_loads_active;
      turbo_loads_set_engaged(turbo_loads_active);
  
-@@ -11680,7 +11813,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11680,7 +11817,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          const int accelerated_audio_sink = psx_bios_hle_boot_turbo_active() ||
              (psx_audio_sync_enabled() && manual_turbo_requested &&
               manual_fast_forward_multiplier() != 1.0) ||
@@ -1113,7 +1223,7 @@ index eaf7625c..a884eaa2 100644
          const int catchup_audio_sink = sdl_audio_catchup_sink(
              accelerated_audio_sink || fmv_skip_active);
          sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
-@@ -11809,7 +11942,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -11809,7 +11946,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
              latency_ring_mark(LAT_PACED);
              turbo_load_paced = true;
          }
@@ -1124,7 +1234,7 @@ index eaf7625c..a884eaa2 100644
          s_turbo_present_skip = (s_turbo_present_skip + 1) % TL_PRESENT_EVERY;
          if (s_turbo_present_skip != 0) {
              ep.skip_pace = 1;
-@@ -15754,9 +15889,14 @@ namespace {
+@@ -15754,9 +15893,14 @@ namespace {
      }
  
  #include "launcher_player_settings.inc"
@@ -1140,7 +1250,7 @@ index eaf7625c..a884eaa2 100644
      }
  
      static int ae_mod_package_get_by_id(const char* id,
-@@ -19140,7 +19280,7 @@ namespace {
+@@ -19140,7 +19284,7 @@ namespace {
  #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
          gi->card_manager = psx_card_manager::launcher_service();
  #endif
@@ -1149,7 +1259,7 @@ index eaf7625c..a884eaa2 100644
          gi->bios_verify = ae_bios_verify;
  #if PSX_BOARD_EXTERNAL
          if (s_board_inputs) {
-@@ -19555,7 +19695,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
+@@ -19555,7 +19699,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
      gi.num_renderers = g_launcher_vulkan_available ? 3 : 2;
      gi.has_render_pipeline = 1;
      gi.has_vsync = 1;
@@ -1158,7 +1268,7 @@ index eaf7625c..a884eaa2 100644
  #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
      /* The same lobby the pre-game launcher drives, so the menu can host/join. */
      gi.netplay_supported = g_lnch_netplay_available ? 1 : 0;
-@@ -20885,6 +21025,7 @@ int main(int argc, char** argv) {
+@@ -20885,6 +21029,7 @@ int main(int argc, char** argv) {
              g_title_scale = g_video_scale;
              g_video_dynres_min   = gc.runtime.video_dynamic_resolution_min;
              g_title_resolution.dynamic_resolution_min = g_video_dynres_min;
@@ -1166,7 +1276,7 @@ index eaf7625c..a884eaa2 100644
              if (gc.runtime.video_window_width > 0) {
                  g_video_win_w = gc.runtime.video_window_width;
              }
-@@ -22195,6 +22336,11 @@ int main(int argc, char** argv) {
+@@ -22195,6 +22340,11 @@ int main(int argc, char** argv) {
              std::string assets_dir_str = exe_dir_from_argv(argv[0]).string();
              /* Same keybinds.ini / config.ini the runtime reads — never cwd. */
              ae_rui_set_sidecar_paths(argv[0]);
@@ -1178,7 +1288,7 @@ index eaf7625c..a884eaa2 100644
              /* A CLI --disc must seed the launcher's initial disc. Without this,
               * the override suppresses the remembered settings/disc.cfg pick (the
               * has_disc_path gate above) while contributing nothing itself, so the
-@@ -22987,6 +23133,7 @@ int main(int argc, char** argv) {
+@@ -22987,6 +23137,7 @@ int main(int argc, char** argv) {
              policy = ModControllerPresentationPolicy{};
          g_mod_load_wall_multiplier = -1;
          g_mod_load_release_frames = -1;
