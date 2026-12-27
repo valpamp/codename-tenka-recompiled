@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codename: Tenka — Recompiled: before and after</title>
+<meta name="description" content="Drag the slider to compare Codename: Tenka with the original PlayStation look and with everything on.">
+<meta property="og:title" content="Codename: Tenka — Recompiled: before and after">
+<meta property="og:description" content="The same moment of the 1997 PlayStation shooter, with the original look and with everything on. Drag to compare.">
+<meta property="og:image" content="https://valpamp.github.io/codename-tenka-recompiled/screenshots/02-purple-corridor.jpg">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--bg:#0b0f0d;--panel:#141a17;--line:#29332d;--text:#e6ece8;--muted:#9fada5;--hud:#39e26e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1.0625rem/1.6 system-ui,"Segoe UI",sans-serif}
+main,footer{max-width:1200px;margin:0 auto;padding:0 20px}
+h1{font-size:clamp(1.75rem,4.5vw,2.75rem);line-height:1.15;margin:44px 0 10px;text-wrap:balance}
+h2{font-size:1.5rem;line-height:1.25;margin:72px 0 8px}
+p{max-width:68ch;margin:0 0 18px}
+a{color:var(--hud)}
+.note{color:var(--muted);font-size:.9375rem}
+.cmp{position:relative;margin:22px 0 12px;aspect-ratio:16/9;overflow:hidden;background:#000;border:1px solid var(--line);border-radius:6px;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none;--x:50%}
+.cmp img{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.cmp .left{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+.cmp .bar{position:absolute;top:0;bottom:0;left:var(--x);width:44px;margin-left:-22px;background:linear-gradient(var(--hud),var(--hud)) center/2px 100% no-repeat}
+.cmp .bar::after{content:"";position:absolute;top:50%;left:0;width:44px;height:44px;margin-top:-22px;border-radius:50%;border:2px solid var(--hud);background:#0b0f0dd9 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2339e26e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7l-5 5 5 5M15 7l5 5-5 5'/%3E%3C/svg%3E") center/24px no-repeat}
+.cmp .bar:focus{outline:none}
+.cmp .bar:focus-visible::after{outline:3px solid #fff;outline-offset:3px}
+.tag{position:absolute;top:12px;padding:3px 10px;background:#000000b3;border-radius:4px;font-size:.875rem;font-weight:600;pointer-events:none;transition:opacity .15s}
+.tag.l{left:12px}.tag.r{right:12px}
+.scenes{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin:0 0 14px}
+.scenes button{padding:0;border:2px solid var(--line);border-radius:5px;overflow:hidden;background:#000;cursor:pointer;line-height:0}
+.scenes img{width:100%;height:auto;aspect-ratio:16/9;opacity:.65}
+.scenes button:hover img,.scenes button[aria-pressed=true] img{opacity:1}
+.scenes button[aria-pressed=true]{border-color:var(--hud)}
+.scenes button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#about{min-height:3.2em}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:22px 0}
+figure{margin:0}
+figure img{display:block;width:100%;height:auto;border-radius:6px;border:1px solid var(--line)}
+figcaption{color:var(--muted);font-size:.9375rem;margin-top:6px}
+.get{display:inline-block;margin:4px 0 0;padding:10px 20px;border-radius:5px;background:var(--hud);color:#06140b;font-weight:700;text-decoration:none}
+.get:hover{background:#6bf094}
+footer{margin-top:72px;padding-top:20px;padding-bottom:44px;border-top:1px solid var(--line)}
+@media(max-width:720px){.scenes{display:flex;overflow-x:auto;padding:3px}.scenes button{flex:0 0 118px}.shots{grid-template-columns:1fr}.tag{font-size:.75rem;top:8px}.tag.l{left:8px}.tag.r{right:8px}h2{margin-top:52px}}
+@media(prefers-reduced-motion:reduce){.tag{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Codename: Tenka, before and after</h1>
+<p>The 1997 PlayStation shooter, running as a native Windows game. Drag the line across the picture: both sides show exactly the same moment.</p>
+
+<div class="cmp" id="main" data-left="PlayStation preset" data-right="Enhanced preset">
+<img class="right" src="compare/purple-corridor-enhanced.webp" alt="A corridor lit in purple with the Enhanced preset: sharp and wide">
+<img class="left" src="compare/purple-corridor-playstation.webp" alt="The same corridor with the PlayStation preset: 4:3, low resolution">
+</div>
+<div class="scenes" id="scenes" role="group" aria-label="Choose a scene"></div>
+<p id="about" aria-live="polite"></p>
+<p class="note">Both sides are this port. The PlayStation preset turns the improvements off to stay close to the console's picture; it is not a recording of a real console. The pictures were taken at 30 fps with the port's standard 4× resolution.</p>
+
+<h2>Rooms the original leaves black</h2>
+<p>The original can only draw a limited number of wall and floor pieces at a time and skips the rest, so the room behind a door can lose its walls and floor. Here only that one fix is switched off and on.</p>
+<div class="cmp" data-left="Fix off" data-right="Fix on">
+<img class="right" loading="lazy" src="compare/missing-walls-on.webp" alt="The room behind the doorway with its floor and ceiling">
+<img class="left" loading="lazy" src="compare/missing-walls-off.webp" alt="The same doorway: the floor and most of the ceiling are black">
+</div>
+
+<h2>Two levels that were never released</h2>
+<p><em>Airduct A</em> and <em>Temple</em> were cut before release. The PlayStation disc still has their textures, and the 1997 PC version still has their maps. If you own both versions, you can walk through them. They are empty: no enemies, no pickups, no way out.</p>
+<div class="shots">
+<figure><img loading="lazy" width="1280" height="720" src="screenshots/11-airduct-a-fan.jpg" alt="A ventilation shaft ending in a large spinning fan"><figcaption>Airduct A: one of the big fans</figcaption></figure>
+<figure><img loading="lazy" width="1280" height="720" src="screenshots/10-airduct-a-corridor.jpg" alt="A worn green ventilation corridor"><figcaption>Airduct A: a maze of ventilation shafts</figcaption></figure>
+<figure><img loading="lazy" width="1280" height="720" src="screenshots/12-temple-hall.jpg" alt="Golden, organic-looking walls opening onto a large hall"><figcaption>Temple: the golden hall</figcaption></figure>
+<figure><img loading="lazy" width="1280" height="720" src="screenshots/13-temple-street.jpg" alt="A ruined street with brick walls and red doors"><figcaption>Temple: a ruined street</figcaption></figure>
+</div>
+
+<h2>Play it</h2>
+<p>Free, for Windows 10 and 11. You need your own disc image of the game (USA version, Rev 1): no game data is included.</p>
+<p><a class="get" href="https://github.com/valpamp/codename-tenka-recompiled/releases/latest">Download the latest version</a></p>
+<p><a href="https://github.com/valpamp/codename-tenka-recompiled#readme">Features, controls and known issues</a></p>
+</main>
+<footer class="note"><p>Codename: Tenka © 1997 Psygnosis. This is an unofficial fan project, not affiliated with or endorsed by Sony Interactive Entertainment or the rights holders of the game.</p></footer>
+<script>
+const SCENES=[
+["purple-corridor","Purple corridor","Research B. Fine patterns turn to noise at the original resolution and stay clear at 4×."],
+["round-hall-green","Round hall, green side","The huge round hall in the final level, Cold Storage B, seen from its green side. The lattice of the railing turns to noise at the original resolution."],
+["round-hall-blue","Round hall, blue side","The same hall from its blue side. Widescreen brings in the machinery at the edges."],
+["control-room","Control room","TLC B, the level before the last. Widescreen shows more of the room at both sides instead of stretching the picture."],
+["tank-room","Tank room","A lit doorway in the first level, Hotel A."],
+["yellow-hall","Yellow hall","Power Storage C. Look at the straight edges of the wall panels and the signs."],
+["red-corridor","Red corridor","The busiest corridor of the first level, Hotel A, with a queue of enemies waiting at the far end."],
+["airduct-a","Airduct A","Airduct A, one of the two unreleased levels (more of them below). The original look bends the wall textures and loses part of the corner at the right."]];
+function slider(el){
+  const bar=document.createElement("div");bar.className="bar";bar.tabIndex=0;
+  bar.setAttribute("role","slider");bar.setAttribute("aria-label",el.dataset.left+" on the left, "+el.dataset.right+" on the right");
+  bar.setAttribute("aria-valuemin",0);bar.setAttribute("aria-valuemax",100);
+  const tag=(c,t)=>{const s=document.createElement("span");s.className="tag "+c;s.textContent=t;el.append(s);return s};
+  const l=tag("l",el.dataset.left),r=tag("r",el.dataset.right);el.append(bar);
+  let v=50;
+  const set=n=>{v=Math.min(100,Math.max(0,n));el.style.setProperty("--x",v+"%");bar.setAttribute("aria-valuenow",Math.round(v));
+    const w=el.clientWidth,x=v/100*w;l.style.opacity=x<l.offsetWidth+16?0:1;r.style.opacity=w-x<r.offsetWidth+16?0:1};
+  const at=e=>{const b=el.getBoundingClientRect();set((e.clientX-b.left)/b.width*100)};
+  el.addEventListener("pointerdown",e=>{if(e.button)return;el.setPointerCapture(e.pointerId);at(e)});
+  el.addEventListener("pointermove",e=>{if(el.hasPointerCapture(e.pointerId))at(e)});
+  el.addEventListener("dragstart",e=>e.preventDefault());
+  bar.addEventListener("keydown",e=>{const d={ArrowLeft:v-2,ArrowDown:v-2,ArrowRight:v+2,ArrowUp:v+2,PageDown:v-10,PageUp:v+10,Home:0,End:100}[e.key];if(d!==undefined){e.preventDefault();set(d)}});
+  addEventListener("resize",()=>set(v));set(50);
+}
+document.querySelectorAll(".cmp").forEach(slider);
+const main=document.getElementById("main"),box=document.getElementById("scenes"),about=document.getElementById("about");
+let wanted=0;
+function show(i){
+  const [id,name,text]=SCENES[i],n=++wanted;
+  [...box.children].forEach((b,k)=>b.setAttribute("aria-pressed",k===i));about.textContent=text;
+  const load=k=>{const m=new Image();m.src="compare/"+id+"-"+k+".webp";return m.decode().then(()=>m.src)};
+  Promise.all([load("playstation"),load("enhanced")]).then(([a,b])=>{if(n!==wanted)return;
+    const L=main.querySelector(".left"),R=main.querySelector(".right");L.src=a;R.src=b;
+    L.alt=name+" with the PlayStation preset";R.alt=name+" with the Enhanced preset"}).catch(()=>{});
+}
+SCENES.forEach(([id,name],i)=>{const b=document.createElement("button");b.type="button";b.title=name;
+  b.innerHTML='<img src="compare/'+id+'-small.webp" alt="'+name+'" width="320" height="180">';b.onclick=()=>show(i);box.append(b)});
+show(0);
+</script>
+</body>
+</html>

@@ -14,12 +14,18 @@ story are the original ones.
 
 > **Version 0.2.0.** Features marked **new** were added since 0.1.1.
 
+[![A line sweeps across three scenes, changing them from the original PlayStation look to sharp widescreen](docs/screenshots/00-comparison.webp)](https://valpamp.github.io/codename-tenka-recompiled/)
+
+**[Drag the slider yourself](https://valpamp.github.io/codename-tenka-recompiled/)**:
+eight scenes, each the same moment with the *PlayStation* and the *Enhanced*
+[preset](#presets). Both sides are this port, not a recording of a real console.
+
 | | |
 |---|---|
-| ![A blue-lit corridor in widescreen](docs/screenshots/01-corridor.png) | ![A storage room with a green canister](docs/screenshots/02-storage-room.png) |
-| ![Living quarters with red curtains and a wall screen](docs/screenshots/03-quarters.png) | ![A wood-panelled hallway](docs/screenshots/04-hallway.png) |
+| ![A control room, with rows of lights and a sealed hatch](docs/screenshots/01-control-room.jpg) | ![A corridor lit in purple](docs/screenshots/02-purple-corridor.jpg) |
+| ![A floating machine attacks in a red-floored corridor](docs/screenshots/03-red-corridor.jpg) | ![A brick hall with stacked metal crates](docs/screenshots/04-brick-hall.jpg) |
 
-*Widescreen 16:9, 4× internal resolution, precise geometry on.*
+*Enhanced preset: widescreen 16:9, 4× internal resolution, precise geometry on.*
 
 ## What's better than on the PlayStation
 
@@ -45,7 +51,7 @@ some wall textures that bend and shift as you move.
 
 | Original | Fixed |
 |---|---|
-| ![A doorway with a black floor and ceiling behind it](docs/screenshots/05-doorway-original.png) | ![The same doorway with the whole room visible](docs/screenshots/06-doorway-fixed.png) |
+| ![A doorway with a black floor behind it and most of the ceiling missing](docs/screenshots/05-doorway-original.jpg) | ![The same doorway with the floor and ceiling visible](docs/screenshots/06-doorway-fixed.jpg) |
 
 **Level select and the developers' own cheats (new).** Start any of the 28
 levels from the main menu. The pause menu can also show two entries the
@@ -60,6 +66,11 @@ cut before release: the PlayStation disc still has their textures, but their
 map files are empty. The 1997 PC version still has the maps. If you own that
 version, you can walk through both levels here: see
 [The unreleased levels](#the-unreleased-levels).
+
+| Airduct A | Temple |
+|---|---|
+| ![A ventilation shaft ending in a large spinning fan](docs/screenshots/11-airduct-a-fan.jpg) | ![Golden, organic-looking walls opening onto a large hall](docs/screenshots/12-temple-hall.jpg) |
+| ![A worn green ventilation corridor](docs/screenshots/10-airduct-a-corridor.jpg) | ![A ruined street with brick walls and red doors](docs/screenshots/13-temple-street.jpg) |
 
 This port is not perfect: see [Known issues](#known-issues) and
 [TODO.md](TODO.md).
@@ -167,10 +178,10 @@ in one go (**new**):
 | Loading screens | Original speed | Fast |
 | Level select, cheats in the pause menu | Off | On |
 
-![The same room with the PlayStation preset (left) and the Enhanced preset (right)](docs/screenshots/09-presets.png)
+![The same doorway with the PlayStation preset (left) and the Enhanced preset (right)](docs/screenshots/09-presets.jpg)
 
-*The same room with the PlayStation preset (left) and the Enhanced preset
-(right).*
+*The same moment with the PlayStation preset (left) and the Enhanced preset
+(right). [Compare more scenes with a slider](https://valpamp.github.io/codename-tenka-recompiled/).*
 
 A new installation starts like *Enhanced*, but at 30 fps and without cheats. The menu then shows
 *Custom*, as it does whenever your options match neither preset. Presets leave
@@ -321,6 +332,7 @@ Where things are:
 - `packaging/make_release.py`: builds the release zip.
 - `docs/PROJECT_NOTES.md`: how each feature works, with the game addresses
   involved and what was tried.
+- `docs/index.html`: the comparison page with the sliders.
 - `TODO.md`: open work, for anyone who wants to help.
 
 ## Credits and legal
